@@ -1,0 +1,53 @@
+"""Central model registry — importing this module registers ALL tables."""
+from app.core.audit import AuditLog  # noqa: F401
+from app.models.ai import (  # noqa: F401
+    AgentRun,
+    Conversation,
+    MemoryEntry,
+    Message,
+)
+from app.models.billing import (  # noqa: F401
+    License,
+    Plan,
+    Subscription,
+    SupportTicket,
+    TicketReply,
+    UsageRecord,
+)
+from app.models.crm import Customer, Deal, Lead  # noqa: F401
+from app.models.documents import Document, MeetingNote  # noqa: F401
+from app.models.finance import Invoice, Quotation  # noqa: F401
+from app.models.hr import Attendance, Candidate, Employee, LeaveRequest  # noqa: F401
+from app.models.identity import (  # noqa: F401
+    Department,
+    Membership,
+    Organization,
+    User,
+    UserSession,
+)
+from app.models.integrations import (  # noqa: F401
+    IntegrationConnection,
+    McpTool,
+    WebhookEndpoint,
+)
+from app.models.inventory import Product, StockMovement  # noqa: F401
+from app.models.work import (  # noqa: F401
+    Approval,
+    EmergencyStop,
+    Project,
+    Task,
+    Workflow,
+)
+
+__all__ = [
+    "AuditLog", "Organization", "User", "Membership", "UserSession", "Department",
+    "Project", "Task", "Workflow", "Approval", "EmergencyStop",
+    "Lead", "Customer", "Deal",
+    "Employee", "Attendance", "LeaveRequest", "Candidate",
+    "Invoice", "Quotation",
+    "Product", "StockMovement",
+    "Document", "MeetingNote",
+    "Conversation", "Message", "MemoryEntry", "AgentRun",
+    "Plan", "Subscription", "UsageRecord", "License", "SupportTicket", "TicketReply",
+    "IntegrationConnection", "WebhookEndpoint", "McpTool",
+]

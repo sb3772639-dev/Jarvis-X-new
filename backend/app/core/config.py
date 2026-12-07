@@ -1,0 +1,102 @@
+"""Application settings — loaded from environment / .env files.
+
+Precedence: real environment variables > backend/.env > project root .env.
+Secrets are NEVER committed; see .env.example for documentation.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]   # .../backend
+ROOT_DIR = BACKEND_DIR.parent                        # project root
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(str(BACKEND_DIR / ".env"), str(ROOT_DIR / ".env")),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # ----- Core -----
+    app_name: str = "JARVIS X Enterprise"
+    app_env: str = "development"
+    app_base_url: str = "http://localhost:3000"
+    api_base_url: str = "http://localhost:8000"
+    secret_key: str = "dev-only-insecure-secret-change-me"
+    jwt_secret_key: str = "dev-only-jwt-secret-change-me"
+    jwt_access_ttl_min: int = 15
+    jwt_refresh_ttl_days: int = 14
+    credentials_key: str = ""
+    license_secret: str = ""
+
+    # ----- Data -----
+    database_url: str = f"sqlite+aiosqlite:///{BACKEND_DIR / 'data' / 'jarvis_dev.db'}"
+    redis_url: str = "redis://localhost:6379/0"
+
+    # ----- AI -----
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "qwen2.5:3b"
+    default_ai_provider: str = "ollama"
+    openai_api_key: str = ""
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = "gpt-4o-mini"
+    anthropic_api_key: str = ""
+
+    # ----- Voice -----
+    whisper_model: str = ""
+
+    # ----- Payments (real credentials only) -----
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_price_id_starter: str = ""
+    stripe_price_id_pro: str = ""
+    stripe_price_id_business: str = ""
+    jazzcash_merchant_id: str = ""
+    jazzcash_password: str = ""
+    jazzcash_integrator_id: str = ""
+    easypaisa_merchant_id: str = ""
+    easypaisa_password: str = ""
+
+    # ----- OAuth integrations -----
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    ms_client_id: str = ""
+    ms_client_secret: str = ""
+    slack_client_id: str = ""
+    slack_client_secret: str = ""
+
+    # ----- Desktop agent -----
+    desktop_agent_token: str = ""
+    computer_use_enabled: bool = False
+
+    # ----- Ops -----
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "notifications@your-domain.com"
+    backup_dir: str = str(ROOT_DIR / "data" / "backups")
+    log_level: str = "INFO"
+    rate_limit_per_minute: int = 120
+    auth_rate_limit_per_minute: int = 10
+
+    @property
+    def is_prod(self) -> bool:
+        return self.app_env == "production"
+
+    @property
+    def is_sqlite(self) -> bool:
+        return self.database_url.startswith("sqlite")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

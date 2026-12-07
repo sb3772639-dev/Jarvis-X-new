@@ -1,0 +1,251 @@
+"""AI provider abstraction.
+
+Default = Ollama (free, local). Optional cloud providers use the
+OpenAI-compatible contract. If no model server is reachable the platform
+stays usable via a clearly-labeled offline fallback — never pretending to
+be a real model.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+PROVIDER_TIMEOUT = 60.0
+CONNECT_TIMEOUT = 4.0
+
+
+@dataclass
+class ProviderResult:
+    text: str
+    provider: str
+    model: str | None = None
+    tokens_in: int = 0
+    tokens_out: int = 0
+    fallback: bool = False
+    error: str | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
+
+
+class BaseProvider:
+    name = "base"
+
+    async def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        tools: list[dict] | None = None,
+        temperature: float = 0.4,
+        max_tokens: int = 2048,
+    ) -> ProviderResult:  # pragma: no cover - interface
+        raise NotImplementedError
+
+    async def healthy(self) -> bool:
+        return False
+
+    async def list_models(self) -> list[str]:
+        return []
+
+
+class OllamaProvider(BaseProvider):
+    name = "ollama"
+
+    def __init__(self, base_url: str | None = None, default_model: str | None = None):
+        self.base_url = (base_url or settings.ollama_base_url).rstrip("/")
+        self.default_model = default_model or settings.ollama_model
+
+    async def healthy(self) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=CONNECT_TIMEOUT) as client:
+                r = await client.get(f"{self.base_url}/api/version")
+                return r.status_code == 200
+        except Exception:
+            return False
+
+    async def list_models(self) -> list[str]:
+        try:
+            async with httpx.AsyncClient(timeout=CONNECT_TIMEOUT) as client:
+                r = await client.get(f"{self.base_url}/api/tags")
+                if r.status_code == 200:
+                    return [m.get("name", "") for m in r.json().get("models", [])]
+        except Exception:
+            pass
+        return []
+
+    async def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        tools: list[dict] | None = None,
+        temperature: float = 0.4,
+        max_tokens: int = 2048,
+    ) -> ProviderResult:
+        payload: dict[str, Any] = {
+            "model": model or self.default_model,
+            "messages": messages,
+            "stream": False,
+            "options": {"temperature": temperature, "num_predict": max_tokens},
+        }
+        if tools:
+            payload["tools"] = tools
+        async with httpx.AsyncClient(timeout=PROVIDER_TIMEOUT) as client:
+            r = await client.post(f"{self.base_url}/api/chat", json=payload)
+            r.raise_for_status()
+            data = r.json()
+        msg = data.get("message", {})
+        return ProviderResult(
+            text=msg.get("content", ""),
+            provider=self.name,
+            model=payload["model"],
+            tokens_in=data.get("prompt_eval_count", 0),
+            tokens_out=data.get("eval_count", 0),
+            meta={"done_reason": data.get("done_reason")},
+        )
+
+
+class OpenAICompatProvider(BaseProvider):
+    """Works with OpenAI, OpenRouter, Groq, Together, LM Studio, vLLM, etc."""
+
+    name = "openai_compat"
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
+    ):
+        self.api_key = api_key if api_key is not None else settings.openai_api_key
+        self.base_url = (base_url or settings.openai_base_url).rstrip("/")
+        self.default_model = model or settings.openai_model
+
+    async def healthy(self) -> bool:
+        return bool(self.api_key)
+
+    async def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        tools: list[dict] | None = None,
+        temperature: float = 0.4,
+        max_tokens: int = 2048,
+    ) -> ProviderResult:
+        if not self.api_key:
+            raise RuntimeError("Cloud provider not configured (OPENAI_API_KEY empty).")
+        payload: dict[str, Any] = {
+            "model": model or self.default_model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            payload["tools"] = tools
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        async with httpx.AsyncClient(timeout=PROVIDER_TIMEOUT) as client:
+            r = await client.post(
+                f"{self.base_url}/chat/completions", json=payload, headers=headers
+            )
+            r.raise_for_status()
+            data = r.json()
+        choice = (data.get("choices") or [{}])[0]
+        usage = data.get("usage", {})
+        return ProviderResult(
+            text=choice.get("message", {}).get("content", ""),
+            provider=self.name,
+            model=payload["model"],
+            tokens_in=usage.get("prompt_tokens", 0),
+            tokens_out=usage.get("completion_tokens", 0),
+        )
+
+
+class OfflineFallbackProvider(BaseProvider):
+    """Deterministic, clearly-labeled offline replies.
+
+    Keeps the platform usable (greetings, status, guidance) when no model
+    server exists. It is NOT a language model and never pretends to be one.
+    """
+
+    name = "offline_fallback"
+
+    async def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        tools: list[dict] | None = None,
+        temperature: float = 0.0,
+        max_tokens: int = 1024,
+    ) -> ProviderResult:
+        last_user = next(
+            (m["content"] for m in reversed(messages) if m.get("role") == "user"), ""
+        ).lower()
+
+        if any(w in last_user for w in ("hello", "hi ", "assalam", "salam", "hey")):
+            text = (
+                "Wa alaikum assalam! I am Jarvis. Aan AI model connected nahi hai "
+                "(Ollama install karein ya cloud key set karein), lekin platform ke "
+                "sab modules kaam kar rahe hain. Bataiye kis module mein madad chahiye?"
+            )
+        elif any(w in last_user for w in ("status", "system", "health")):
+            text = (
+                "System status: backend active, database connected. "
+                "AI inference: offline fallback (no model server detected). "
+                "Run `ollama serve` and set OLLAMA_MODEL to enable local AI."
+            )
+        elif any(w in last_user for w in ("help", "kya kar", "what can you")):
+            text = (
+                "Main abhi offline fallback mode mein hoon. Available modules: "
+                "Tasks & Projects, CRM, HR, Finance, Inventory, Documents, "
+                "Workflows, Billing, Security. AI commands ke liye Ollama ya cloud "
+                "provider connect karein (Settings → AI Providers)."
+            )
+        else:
+            text = (
+                "[Offline fallback — no AI model connected] "
+                "Aapka paigham mil gaya lekin iska jawab dene ke liye koi model "
+                "available nahi. Ollama install karein (`ollama pull qwen2.5:3b`) "
+                "ya Settings > AI Providers mein cloud key add karein. "
+                "Phir main poori tarah se kaam karunga."
+            )
+        return ProviderResult(
+            text=text, provider=self.name, model=None, fallback=True,
+            error="no_model_server",
+        )
+
+
+# ------------------------------------------------------------------ factory
+def get_provider(name: str | None = None) -> BaseProvider:
+    requested = (name or settings.default_ai_provider or "ollama").lower()
+    if requested == "ollama":
+        return OllamaProvider()
+    if requested in ("openai_compat", "openai", "cloud"):
+        return OpenAICompatProvider()
+    if requested == "offline" or requested == "echo":
+        return OfflineFallbackProvider()
+    return OllamaProvider()
+
+
+async def complete_with_fallback(
+    messages: list[dict[str, str]],
+    *,
+    provider: str | None = None,
+    **kwargs: Any,
+) -> ProviderResult:
+    """Try the requested provider; on connection failure use offline fallback."""
+    primary = get_provider(provider)
+    try:
+        return await primary.complete(messages, **kwargs)
+    except (httpx.HTTPError, httpx.HTTPStatusError, RuntimeError, asyncio.TimeoutError, OSError) as exc:
+        logger.warning("Provider %s failed (%s) — using offline fallback", primary.name, exc)
+        fb = await OfflineFallbackProvider().complete(messages, **kwargs)
+        fb.error = f"{primary.name}: {type(exc).__name__}: {exc}"
+        return fb

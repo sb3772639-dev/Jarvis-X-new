@@ -1,0 +1,68 @@
+# JARVIS X Enterprise — local/dev stack
+#   docker compose -f infra/docker-compose.yml up --build
+#
+# Default: SQLite inside a volume + offline/local AI (Ollama optional).
+# Never contains secrets — pass them via .env (see .env.example).
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.backend
+    image: jarvisx-backend:local
+    container_name: jarvisx-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      ENVIRONMENT: development
+      # SQLite in the mounted volume; switch to postgres://… for production.
+      DATABASE_URL: sqlite:////data/jarvis.db
+      SECRET_KEY: ${SECRET_KEY:-change-me-before-production}
+      # CORS must name the exact frontend origin.
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      # Ollama runs on the host, reachable through this URL (Linux) — on
+      # Windows/macOS use http://host.docker.internal:11434 instead.
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      AI_PROVIDER: ${AI_PROVIDER:-ollama}
+    volumes:
+      - backend-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.frontend
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
+    image: jarvisx-frontend:local
+    container_name: jarvisx-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # Optional: local model server. Uncomment to use it instead of host Ollama.
+  # ollama:
+  #   image: ollama/ollama:latest
+  #   profiles: ["ollama"]
+  #   volumes:
+  #     - ollama-data:/root/.ollama
+  #   ports:
+  #     - "11434:11434"
+
+volumes:
+  backend-data:
+  # ollama-data:

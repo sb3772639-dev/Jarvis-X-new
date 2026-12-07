@@ -1,0 +1,461 @@
+"""Agent runs, approval gates, emergency stop (Security Center controls)."""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.core.audit import record_audit
+from app.core.deps import CurrentUser, DbSession, require_permission
+from app.core.errors import Conflict, Forbidden, NotFound
+from app.models.ai import AgentRun
+from app.models.work import Approval, EmergencyStop
+
+router = APIRouter(prefix="/agents", tags=["agents"])
+
+ManageDep = Annotated[CurrentUser, Depends(require_permission("ai.chat"))]
+ApproveDep = Annotated[CurrentUser, Depends(require_permission("approval.decide"))]
+SecurityDep = Annotated[CurrentUser, Depends(require_permission("security.manage"))]
+
+
+class RunIn(BaseModel):
+    goal: str = Field(min_length=3, max_length=4000)
+    agent: str | None = None
+    provider: str | None = None
+
+
+@router.post("/run", status_code=201)
+async def start_run(body: RunIn, ctx: ManageDep, db: DbSession) -> dict:
+    from app.modules.agents.orchestrator import SPECIALISTS, run_agent
+
+    run = await run_agent(
+        db=db, org_id=ctx.org_id, user_id=ctx.user_id, role=ctx.role,
+        goal=body.goal, agent_name=body.agent, provider=body.provider,
+        locale=ctx.user.locale,
+    )
+    await record_audit(
+        db, organization_id=ctx.org_id, action="agent.run",
+        actor_user_id=ctx.user_id, entity="agent_run", entity_id=run.run_id,
+        detail={"goal": body.goal[:200], "agent": run.agent, "status": run.status},
+    )
+    await db.commit()
+    return {
+        "run_id": run.run_id, "agent": run.agent, "status": run.status,
+        "result": run.result, "steps": run.steps, "approvals": run.approvals,
+        "provider": run.provider, "language": run.language,
+    }
+
+
+@router.get("/runs")
+async def list_runs(
+    ctx: ManageDep, db: DbSession,
+    limit: int = Query(default=50, ge=1, le=200),
+    status: str | None = None,
+) -> list[dict]:
+    q = select(AgentRun).where(AgentRun.organization_id == ctx.org_id)
+    if status:
+        q = q.where(AgentRun.status == status)
+    rows = (await db.scalars(q.order_by(AgentRun.started_at.desc()).limit(limit))).all()
+    return [
+        {
+            "id": r.id, "agent": r.agent, "goal": r.goal, "status": r.status,
+            "result": (r.result or "")[:500], "error": r.error,
+            "started_at": r.started_at.isoformat() if r.started_at else None,
+            "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+            "steps_count": len(r.steps or []),
+        }
+        for r in rows
+    ]
+
+
+@router.get("/runs/{run_id}")
+async def get_run(run_id: str, ctx: ManageDep, db: DbSession) -> dict:
+    r = await db.scalar(
+        select(AgentRun).where(AgentRun.id == run_id, AgentRun.organization_id == ctx.org_id)
+    )
+    if not r:
+        raise NotFound("Agent run")
+    return {
+        "id": r.id, "agent": r.agent, "goal": r.goal, "status": r.status,
+        "plan": r.plan, "steps": r.steps, "result": r.result, "error": r.error,
+        "started_at": r.started_at.isoformat() if r.started_at else None,
+        "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+    }
+
+
+# ------------------------------------------------------------------ approvals
+class DecisionIn(BaseModel):
+    decision: Literal["approved", "rejected"]
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+@router.get("/approvals")
+async def list_approvals(
+    ctx: ManageDep, db: DbSession,
+    status: str | None = "pending",
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[dict]:
+    q = select(Approval).where(Approval.organization_id == ctx.org_id)
+    if status and status != "all":
+        q = q.where(Approval.status == status)
+    rows = (await db.scalars(q.order_by(Approval.created_at.desc()).limit(limit))).all()
+    # Non-privileged users only see their own requests
+    from app.core.permissions import has_permission
+
+    can_see_all = has_permission(ctx.role, "approval.decide")
+    out = []
+    for a in rows:
+        if not can_see_all and a.requested_by != ctx.user_id:
+            continue
+        out.append({
+            "id": a.id, "action": a.action, "target": a.target,
+            "payload": json.loads(a.payload) if a.payload else {},
+            "status": a.status, "risk_level": a.risk_level,
+            "requested_by": a.requested_by, "requested_by_label": a.requested_by_label,
+            "decided_by": a.decided_by, "reason": a.reason,
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+            "expires_at": a.expires_at.isoformat() if a.expires_at else None,
+            "can_decide": can_see_all,
+        })
+    return out
+
+
+@router.post("/approvals/{approval_id}/decide")
+async def decide_approval(
+    approval_id: str, body: DecisionIn, ctx: ApproveDep, db: DbSession
+) -> dict:
+    a = await db.scalar(
+        select(Approval).where(
+            Approval.id == approval_id, Approval.organization_id == ctx.org_id
+        )
+    )
+    if not a:
+        raise NotFound("Approval")
+    if a.status != "pending":
+        raise Conflict(f"Already {a.status}.")
+    if a.expires_at and a.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc):
+        a.status = "expired"
+        await db.commit()
+        raise Conflict("This approval request has expired.")
+
+    a.status = body.decision
+    a.decided_by = ctx.user_id
+    a.decided_at = datetime.now(timezone.utc)
+    a.reason = body.reason
+
+    # Execute approved side-effects that were deferred
+    executed_note = None
+    if body.decision == "approved":
+        executed_note = await _execute_approved(ctx, db, a)
+
+    await record_audit(
+        db, organization_id=ctx.org_id, action=f"approval.{body.decision}",
+        actor_user_id=ctx.user_id, entity="approval", entity_id=a.id,
+        detail={"action": a.action, "target": a.target, "reason": body.reason},
+    )
+    await db.commit()
+    return {"status": a.status, "executed": executed_note}
+
+
+async def _execute_approved(ctx: CurrentUser, db, approval: Approval) -> str | None:
+    """Carry out the deferred action after explicit human approval."""
+    payload = json.loads(approval.payload) if approval.payload else {}
+
+    if approval.action == "send_email":
+        from app.core.config import settings
+        from app.services.email import send_email_message
+
+        if not settings.smtp_host:
+            # Store in outbox — never claim delivery without SMTP.
+            from app.models.work import Approval as _  # noqa: F401
+            await _store_outbox(ctx, db, approval, payload)
+            return "stored_in_outbox (SMTP not configured — nothing was sent)"
+        try:
+            await send_email_message(
+                to=payload.get("to", ""), subject=payload.get("subject", ""),
+                body=payload.get("body", ""), org_id=ctx.org_id,
+            )
+            return "email_sent"
+        except Exception as exc:
+            return f"send_failed: {exc}"
+
+    if approval.action == "computer_control":
+        # The desktop agent picks approved jobs up from this queue.
+        return "queued_for_desktop_agent"
+
+    if approval.action in ("delete_document", "system_change", "financial_transaction"):
+        return "approved_gate_cleared"
+
+    return None
+
+
+async def _store_outbox(ctx, db, approval, payload) -> None:
+    """Persist approved-but-unsent messages for later delivery (no faking)."""
+    from app.models.documents import MeetingNote  # reuse? no — use audit detail
+
+    # Store as an audit trail entry with full payload (already audited above);
+    # additionally keep a dedicated row via Approval payload update:
+    payload["outbox_stored_at"] = datetime.now(timezone.utc).isoformat()
+    payload["delivery_status"] = "not_sent_no_smtp"
+    approval.payload = json.dumps(payload)
+
+
+@router.delete("/approvals/{approval_id}")
+async def cancel_approval(
+    approval_id: str, ctx: ManageDep, db: DbSession
+) -> dict:
+    a = await db.scalar(
+        select(Approval).where(
+            Approval.id == approval_id, Approval.organization_id == ctx.org_id
+        )
+    )
+    if not a:
+        raise NotFound("Approval")
+    if a.requested_by != ctx.user_id:
+        from app.core.permissions import has_permission
+
+        if not has_permission(ctx.role, "approval.decide"):
+            raise Forbidden("Only the requester or an approver can cancel.")
+    if a.status != "pending":
+        raise Conflict(f"Already {a.status}.")
+    a.status = "cancelled"
+    await db.commit()
+    return {"status": a.status}
+
+
+# ------------------------------------------------------------------ emergency stop
+@router.get("/emergency-stop")
+async def emergency_status(ctx: ManageDep, db: DbSession) -> dict:
+    stop = await db.get(EmergencyStop, ctx.org_id)
+    return {
+        "active": bool(stop and stop.active),
+        "reason": stop.reason if stop else None,
+        "activated_at": stop.activated_at.isoformat() if stop and stop.activated_at else None,
+    }
+
+
+class StopIn(BaseModel):
+    active: bool
+    reason: str | None = Field(default=None, max_length=500)
+
+
+# ------------------------------------------------------------------ desktop agent
+def _desktop_org_from_request(request, db):
+    """Resolve org for a desktop-agent request.
+
+    Accepts either a signed desktop token (type='desktop', carries org claim)
+    or the deployment-wide DESKTOP_AGENT_TOKEN plus an X-Org-Id header.
+    Returns (org_id, error_message).
+    """
+    import jwt as pyjwt
+
+    from app.core.config import settings as st
+    from app.core.security import decode_token
+
+    raw = request.headers.get("X-Agent-Token", "")
+    if not raw:
+        return None, "missing X-Agent-Token"
+
+    try:
+        payload = decode_token(raw, "desktop")
+        org_id = payload.get("org")
+        if not org_id:
+            return None, "token missing organization claim"
+        return org_id, None
+    except Exception:
+        pass
+
+    if st.desktop_agent_token and raw == st.desktop_agent_token:
+        org_id = request.headers.get("X-Org-Id", "")
+        if not org_id:
+            return None, "shared agent token requires X-Org-Id header"
+        return org_id, None
+
+    return None, "invalid agent token"
+
+
+class DesktopPairIn(BaseModel):
+    machine_name: str | None = None
+
+
+@router.post("/desktop-token")
+async def issue_desktop_token(
+    ctx: Annotated[CurrentUser, Depends(require_permission("computer.use"))],
+    db: DbSession,
+) -> dict:
+    """Issue a signed desktop-agent pairing token (org-scoped, 30 days)."""
+    from datetime import timedelta
+
+    from app.core.config import settings as st
+    from app.core.security import create_token
+
+    if not st.computer_use_enabled:
+        from app.core.errors import AppError
+
+        raise AppError(
+            409,
+            "Computer control is disabled. Set COMPUTER_USE_ENABLED=true and "
+            "restart the server before pairing a desktop agent.",
+            type_="computer-use-disabled", title="Computer Control Disabled",
+        )
+    token = create_token(
+        "desktop-agent", "desktop", timedelta(days=30), org_id=ctx.org_id
+    )
+    await record_audit(
+        db, organization_id=ctx.org_id, action="agent.desktop_token.issue",
+        actor_user_id=ctx.user_id, entity="desktop_token",
+        detail={"note": "pairing token issued"},
+    )
+    await db.commit()
+    return {
+        "token": token,
+        "expires_in_days": 30,
+        "usage": "Store as DESKTOP_AGENT_TOKEN in the desktop agent config.",
+    }
+
+
+@router.post("/desktop/pair")
+async def desktop_pair(request: Request, body: DesktopPairIn, db: DbSession) -> dict:
+    """Pairing handshake called by the desktop agent with its token."""
+    org_id, err = _desktop_org_from_request(request, db)
+    if not org_id:
+        from app.core.errors import Unauthorized
+
+        raise Unauthorized(f"Pairing failed: {err}")
+
+    from app.core.config import settings as st
+
+    org = await db.get(__import__("app.models.identity", fromlist=["Organization"]).Organization, org_id)
+    if not org:
+        from app.core.errors import Unauthorized
+
+        raise Unauthorized("Pairing failed: organization not found.")
+
+    await record_audit(
+        db, organization_id=org_id, action="agent.desktop.pair",
+        actor_label=body.machine_name or "desktop-agent",
+        entity="desktop_agent", detail={"machine": body.machine_name},
+    )
+    await db.commit()
+    return {
+        "paired": True,
+        "org_id": org_id,
+        "org_name": org.name,
+        "computer_use_enabled": st.computer_use_enabled,
+        "poll_seconds": 5,
+    }
+
+
+@router.get("/desktop-jobs")
+async def desktop_jobs(request: Request, db: DbSession) -> dict:
+    """Approved computer-control jobs awaiting local execution."""
+    org_id, err = _desktop_org_from_request(request, db)
+    if not org_id:
+        from app.core.errors import Unauthorized
+
+        raise Unauthorized(err or "unauthorized")
+
+    from app.core.config import settings as st
+    from app.models.work import Approval as Ap
+
+    stop = await db.get(EmergencyStop, org_id)
+    rows = (
+        await db.scalars(
+            select(Ap).where(
+                Ap.organization_id == org_id,
+                Ap.action == "computer_control",
+                Ap.status == "approved",
+            ).order_by(Ap.created_at).limit(20)
+        )
+    ).all()
+
+    jobs = []
+    for a in rows:
+        payload = json.loads(a.payload) if a.payload else {}
+        if payload.get("dispatched"):
+            continue
+        payload["dispatched"] = True
+        a.payload = json.dumps(payload)
+        jobs.append({
+            "approval_id": a.id,
+            "action": payload.get("action", ""),
+            "target": payload.get("target", ""),
+            "approved_by": a.decided_by,
+        })
+    if jobs:
+        await db.commit()
+
+    return {
+        "org_id": org_id,
+        "computer_use_enabled": st.computer_use_enabled,
+        "emergency_stop": bool(stop and stop.active),
+        "jobs": jobs,
+    }
+
+
+class DesktopResultIn(BaseModel):
+    result: dict = Field(default_factory=dict)
+
+
+@router.post("/desktop-jobs/{approval_id}/result")
+async def desktop_job_result(
+    approval_id: str, body: DesktopResultIn, request: Request, db: DbSession
+) -> dict:
+    org_id, err = _desktop_org_from_request(request, db)
+    if not org_id:
+        from app.core.errors import Unauthorized
+
+        raise Unauthorized(err or "unauthorized")
+
+    a = await db.scalar(
+        select(Approval).where(
+            Approval.id == approval_id, Approval.organization_id == org_id
+        )
+    )
+    if not a:
+        raise NotFound("Approval")
+    ok = bool(body.result.get("ok"))
+    payload = json.loads(a.payload) if a.payload else {}
+    payload["execution_result"] = body.result
+    payload["executed_at"] = datetime.now(timezone.utc).isoformat()
+    a.payload = json.dumps(payload)
+
+    await record_audit(
+        db, organization_id=org_id,
+        action="agent.desktop.executed" if ok else "agent.desktop.failed",
+        entity="approval", entity_id=approval_id,
+        detail={"action": a.action, "target": a.target,
+                "result": str(body.result)[:500]},
+    )
+    await db.commit()
+    return {"recorded": True, "ok": ok}
+
+
+@router.post("/emergency-stop")
+async def set_emergency_stop(
+    body: StopIn, ctx: SecurityDep, db: DbSession
+) -> dict:
+    stop = await db.get(EmergencyStop, ctx.org_id)
+    if not stop:
+        stop = EmergencyStop(organization_id=ctx.org_id, active=False)
+        db.add(stop)
+    stop.active = body.active
+    stop.reason = body.reason
+    if body.active:
+        stop.activated_by = ctx.user_id
+        stop.activated_at = datetime.now(timezone.utc)
+        # Cancel pending approvals? No — leave them; stop only blocks execution.
+    await record_audit(
+        db, organization_id=ctx.org_id,
+        action="security.emergency_stop.activate" if body.active
+        else "security.emergency_stop.deactivate",
+        actor_user_id=ctx.user_id, entity="emergency_stop",
+        entity_id=ctx.org_id, detail={"reason": body.reason},
+    )
+    await db.commit()
+    return {"active": stop.active}
