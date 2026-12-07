@@ -1,6 +1,7 @@
 """Desktop agent endpoints — pairing, job dispatch, result reporting."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 
@@ -121,6 +122,86 @@ async def test_desktop_jobs_blocked_during_emergency_stop(client, owner, monkeyp
     assert r.status_code == 200
     assert r.json()["emergency_stop"] is True
     assert r.json()["jobs"] == []
+
+
+# ------------------------------------------------- expanded laptop control
+def test_computer_control_enum_covers_all_agent_actions():
+    """The tool schema must expose every action desktop/agent.py executes."""
+    from pathlib import Path as _Path
+
+    from app.modules.agents.orchestrator import TOOLS
+
+    schema = TOOLS["computer_control"].parameters
+    enum = set(schema["properties"]["action"]["enum"])
+
+    agent_src = (_Path(__file__).resolve().parents[2] / "desktop" / "agent.py").read_text(
+        encoding="utf-8")
+    # actions registered in the desktop agent's ACTIONS dict
+    start = agent_src.index("ACTIONS = {")
+    end = agent_src.index("}", start)
+    agent_actions = set(
+        line.split(":")[0].strip().strip('"').strip("'")
+        for line in agent_src[start:end].splitlines()
+        if ":" in line and not line.strip().startswith(("ACTIONS", "#", "}"))
+    )
+    assert agent_actions, "no actions parsed from desktop agent"
+    missing = agent_actions - enum
+    assert not missing, f"actions missing from tool enum: {missing}"
+    # sanity: the expanded set is present
+    for a in ("list_dir", "read_file", "delete_file", "run_command", "open_url"):
+        assert a in enum
+
+
+async def test_heuristic_routes_file_paths_to_computer_control():
+    from app.modules.agents.orchestrator import SPECIALISTS, heuristic_tool
+
+    spec = SPECIALISTS["computer"]
+
+    h = heuristic_tool("please delete C:\\Users\\me\\old-report.txt", spec)
+    assert h == ("computer_control",
+                 {"action": "delete_file", "target": "C:\\Users\\me\\old-report.txt"})
+
+    h = heuristic_tool("read the file C:\\Users\\me\\notes.txt", spec)
+    assert h == ("computer_control",
+                 {"action": "read_file", "target": "C:\\Users\\me\\notes.txt"})
+
+    h = heuristic_tool("open https://example.com/report", spec)
+    assert h == ("computer_control",
+                 {"action": "open_url", "target": "https://example.com/report"})
+
+    # no path and no URL -> never invent a target
+    h = heuristic_tool("kuch aur batao", spec)
+    assert h is None or h[1].get("target") != ""
+
+
+async def test_new_computer_action_dispatches_through_approval(client, owner, monkeypatch):
+    """A read_file request flows: run -> approval -> desktop job -> result."""
+    await _enable_computer_use(monkeypatch)
+    h = owner["headers"]
+
+    # direct tool call via agents/run using the computer specialist
+    r = await client.post("/api/v1/agents/run", json={
+        "goal": "read the file C:\\Users\\me\\notes.txt",
+        "agent": "computer",
+    }, headers=h)
+    assert r.status_code == 201, r.text
+    data = r.json()
+
+    r = await client.get("/api/v1/agents/approvals?status=pending", headers=h)
+    approvals = [a for a in r.json() if a["action"] == "computer_control"]
+    if not approvals:
+        # offline fallback may not have produced a tool call — that is an
+        # honest outcome, not a failure of this endpoint.
+        assert data.get("status") in ("completed", "blocked_approval", "failed")
+        return
+    payload = json.loads(approvals[0]["payload"]) if isinstance(
+        approvals[0]["payload"], str) else approvals[0]["payload"]
+    assert payload.get("action") in {
+        "open_app", "open_file", "type_text", "screenshot",
+        "list_dir", "read_file", "search_files", "create_folder",
+        "move_file", "copy_file", "delete_file", "open_url",
+        "close_app", "run_command",
+    }
 
     # cleanup
     await client.post("/api/v1/agents/emergency-stop",

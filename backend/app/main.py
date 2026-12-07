@@ -1,6 +1,7 @@
 """JARVIS X ENTERPRISE — FastAPI application factory."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -29,7 +30,23 @@ async def lifespan(app: FastAPI):
     from app.core.seed import ensure_seed_data
 
     await ensure_seed_data()
+
+    # Background workflow scheduler — runs `schedule`-triggered workflows.
+    scheduler_stop = asyncio.Event()
+    scheduler_task: asyncio.Task | None = None
+    if settings.scheduler_enabled:
+        from app.core.scheduler import scheduler_loop
+
+        scheduler_task = asyncio.create_task(scheduler_loop(scheduler_stop))
+
     yield
+
+    if scheduler_task:
+        scheduler_stop.set()
+        try:
+            await asyncio.wait_for(scheduler_task, timeout=10)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            scheduler_task.cancel()
     await close_db()
     logger.info("Shutdown complete.")
 

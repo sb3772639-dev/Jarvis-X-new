@@ -62,6 +62,10 @@ class WorkflowIn(BaseModel):
     trigger_type: Literal["manual", "schedule", "event"] = "manual"
     trigger_config: dict = Field(default_factory=dict)
     definition: dict = Field(default_factory=dict)
+    # Default OFF (manual workflows must be activated to be picked up by
+    # the scheduler). The UI only sets this when the user explicitly asks
+    # for auto-run at creation time.
+    is_active: bool = False
 
 
 def _task_dict(t: Task) -> dict:
@@ -357,6 +361,7 @@ async def create_workflow(
         trigger_type=body.trigger_type,
         trigger_config=json.dumps(body.trigger_config),
         definition=json.dumps(body.definition),
+        is_active=body.is_active,
         created_by=ctx.user_id,
         created_at=datetime.now(timezone.utc),
     )
@@ -364,10 +369,10 @@ async def create_workflow(
     await record_audit(
         db, organization_id=ctx.org_id, action="workflow.create",
         actor_user_id=ctx.user_id, entity="workflow", entity_id=w.id,
-        detail={"name": w.name},
+        detail={"name": w.name, "is_active": body.is_active},
     )
     await db.commit()
-    return {"id": w.id, "created": True}
+    return {"id": w.id, "created": True, "is_active": w.is_active}
 
 
 @router.patch("/workflows/{workflow_id}")
@@ -418,6 +423,30 @@ async def toggle_workflow(
     )
     await db.commit()
     return {"is_active": w.is_active}
+
+
+@router.post("/workflows/{workflow_id}/run")
+async def run_workflow_now(
+    workflow_id: str,
+    ctx: Annotated[CurrentUser, Depends(require_permission("workflow.manage"))],
+    db: DbSession,
+) -> dict:
+    """Execute a workflow immediately (same path the scheduler uses)."""
+    w = await db.scalar(
+        select(Workflow).where(
+            Workflow.id == workflow_id, Workflow.organization_id == ctx.org_id
+        )
+    )
+    if not w:
+        raise NotFound("Workflow")
+    from app.core.scheduler import run_workflow
+
+    status = await run_workflow(db, w)
+    return {
+        "status": status,
+        "run_count": w.run_count,
+        "last_run_at": w.last_run_at.isoformat() if w.last_run_at else None,
+    }
 
 
 @router.delete("/workflows/{workflow_id}")

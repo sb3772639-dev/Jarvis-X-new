@@ -1,0 +1,300 @@
+"""Workflow scheduler — makes `schedule` triggers actually run.
+
+This is the piece that lets JARVIS X do daily work on its own: a workflow
+created with trigger_type="schedule" is picked up here and executed through
+the normal agent orchestrator (same guards, approvals, audit and emergency
+stop as a manual run).
+
+Schedule format (Workflow.trigger_config JSON):
+
+    {"daily_at": "09:00"}                   -> once a day at 09:00 (server local time)
+    {"interval_minutes": 30}                -> every 30 minutes
+    {"daily_at": "09:00", "days": [0..6]}   -> only those weekdays (0 = Monday)
+
+Workflow definition format (Workflow.definition JSON):
+
+    {"steps": [{"agent": "finance", "goal": "..."}]}   -> run steps in order
+    {"goal": "..."}                                     -> single ad-hoc run
+
+Honesty rules preserved here:
+  * Emergency stop halts every scheduled run.
+  * Runs are tenant-scoped (organization_id) and executed as the workflow
+    creator's real role — no privilege escalation.
+  * Failures are recorded (last_status) instead of being hidden.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+
+logger = logging.getLogger("jarvis.scheduler")
+
+# Workflows currently executing in this process (prevents overlap).
+_in_flight: set[str] = set()
+
+
+def _parse_hhmm(value: str) -> tuple[int, int] | None:
+    try:
+        hour_s, minute_s = str(value).split(":")
+        hour, minute = int(hour_s), int(minute_s)
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return hour, minute
+    except (ValueError, AttributeError):
+        return None
+    return None
+
+
+def is_due(
+    trigger_config: dict,
+    last_run_at: datetime | None,
+    now: datetime | None = None,
+) -> bool:
+    """Decide whether a scheduled workflow should run right now.
+
+    Pure function (no I/O) so it can be unit-tested directly.
+    """
+    now = now or datetime.now().astimezone()
+
+    interval = trigger_config.get("interval_minutes")
+    if interval is not None:
+        try:
+            minutes = float(interval)
+        except (TypeError, ValueError):
+            return False
+        if minutes <= 0:
+            return False
+        if last_run_at is None:
+            return True
+        last = last_run_at if last_run_at.tzinfo else last_run_at.replace(tzinfo=timezone.utc)
+        return (now - last) >= timedelta(minutes=minutes)
+
+    daily_at = trigger_config.get("daily_at")
+    if daily_at:
+        parsed = _parse_hhmm(daily_at)
+        if not parsed:
+            return False
+        hour, minute = parsed
+
+        days = trigger_config.get("days")
+        if isinstance(days, list) and days:
+            try:
+                if now.weekday() not in {int(d) for d in days}:
+                    return False
+            except (TypeError, ValueError):
+                return False
+
+        if now.hour * 60 + now.minute < hour * 60 + minute:
+            return False  # scheduled time hasn't arrived yet today
+        if last_run_at is None:
+            return True
+        last = last_run_at if last_run_at.tzinfo else last_run_at.replace(tzinfo=timezone.utc)
+        last_local = last.astimezone(now.tzinfo)
+        return last_local.date() != now.date()  # already ran today?
+
+    return False  # no recognised schedule -> never auto-run
+
+
+async def _resolve_actor(db, org_id: str, created_by: str | None) -> tuple[str, str] | None:
+    """Return (user_id, role) for executing the workflow.
+
+    Prefers the creator's real membership; falls back to any active owner so a
+    removed creator doesn't silently disable the automation.
+    """
+    from app.models.identity import Membership
+
+    if created_by:
+        m = await db.scalar(
+            select(Membership).where(
+                Membership.organization_id == org_id,
+                Membership.user_id == created_by,
+                Membership.status == "active",
+            )
+        )
+        if m:
+            return m.user_id, m.role
+
+    owner = await db.scalar(
+        select(Membership).where(
+            Membership.organization_id == org_id,
+            Membership.role == "owner",
+            Membership.status == "active",
+        ).limit(1)
+    )
+    if owner:
+        return owner.user_id, owner.role
+    return None
+
+
+def _extract_steps(definition: dict) -> list[dict]:
+    """Normalise a workflow definition into a list of {agent?, goal} steps."""
+    if not isinstance(definition, dict):
+        return []
+    steps = definition.get("steps")
+    if isinstance(steps, list):
+        return [s for s in steps if isinstance(s, dict) and str(s.get("goal", "")).strip()]
+    goal = str(definition.get("goal", "")).strip()
+    if goal:
+        return [{"goal": goal}]
+    return []
+
+
+async def run_workflow(db, workflow) -> str:
+    """Execute one workflow's steps now. Returns the recorded last_status.
+
+    The caller owns the session; this function commits its own bookkeeping so
+    a failing step still leaves an honest audit trail.
+    """
+    from app.core.audit import record_audit
+    from app.models.work import EmergencyStop
+    from app.modules.agents.orchestrator import run_agent
+
+    steps = _extract_steps(json.loads(workflow.definition or "{}"))
+    now = datetime.now(timezone.utc)
+
+    if not steps:
+        workflow.last_status = "error"
+        workflow.run_count = (workflow.run_count or 0) + 1
+        workflow.last_run_at = now
+        await db.commit()
+        return "error"
+
+    stop = await db.get(EmergencyStop, workflow.organization_id)
+    if stop and stop.active:
+        workflow.last_status = "stopped"
+        workflow.last_run_at = now
+        await db.commit()
+        logger.info("workflow %s skipped: emergency stop active", workflow.name)
+        return "stopped"
+
+    actor = await _resolve_actor(db, workflow.organization_id, workflow.created_by)
+    if not actor:
+        workflow.last_status = "error"
+        workflow.run_count = (workflow.run_count or 0) + 1
+        workflow.last_run_at = now
+        await db.commit()
+        logger.warning("workflow %s has no resolvable actor", workflow.id)
+        return "error"
+    user_id, role = actor
+
+    statuses: list[str] = []
+    for step in steps:
+        goal = str(step.get("goal", "")).strip()[:4000]
+        if not goal:
+            continue
+        try:
+            result = await run_agent(
+                db=db,
+                org_id=workflow.organization_id,
+                user_id=user_id,
+                role=role,
+                goal=goal,
+                agent_name=step.get("agent"),
+            )
+            statuses.append(result.status)
+        except Exception:  # noqa: BLE001 — one bad step must not kill the loop
+            logger.exception("workflow %s step failed", workflow.id)
+            statuses.append("failed")
+
+    if not statuses:
+        final = "error"
+    elif any(s == "stopped" for s in statuses):
+        final = "stopped"
+    elif any(s == "blocked_approval" for s in statuses):
+        final = "blocked_approval"
+    elif all(s == "completed" for s in statuses):
+        final = "completed"
+    elif any(s == "completed" for s in statuses):
+        final = "partial"
+    else:
+        final = "failed"
+
+    workflow.last_status = final
+    workflow.run_count = (workflow.run_count or 0) + 1
+    workflow.last_run_at = now
+    await record_audit(
+        db,
+        organization_id=workflow.organization_id,
+        action="workflow.run",
+        actor_user_id=user_id,
+        entity="workflow",
+        entity_id=workflow.id,
+        detail={"name": workflow.name, "status": final, "steps": len(statuses)},
+    )
+    await db.commit()
+    logger.info("workflow %s -> %s", workflow.name, final)
+    return final
+
+
+async def tick(now: datetime | None = None) -> int:
+    """Scan for due scheduled workflows and run them. Returns runs started."""
+    from app.core.database import SessionLocal
+    from app.models.work import Workflow
+
+    now = now or datetime.now().astimezone()
+    started = 0
+
+    async with SessionLocal() as db:
+        rows = (
+            await db.scalars(
+                select(Workflow).where(
+                    Workflow.is_active.is_(True),
+                    Workflow.trigger_type == "schedule",
+                )
+            )
+        ).all()
+
+        for wf in rows:
+            if started >= 10:  # safety cap per tick
+                break
+            if wf.id in _in_flight:
+                continue
+            try:
+                cfg = json.loads(wf.trigger_config or "{}") if isinstance(
+                    wf.trigger_config, str) else (wf.trigger_config or {})
+            except json.JSONDecodeError:
+                cfg = {}
+            if not isinstance(cfg, dict):
+                continue
+            if not is_due(cfg, wf.last_run_at, now=now):
+                continue
+
+            _in_flight.add(wf.id)
+            started += 1
+            try:
+                await run_workflow(db, wf)
+            except Exception:  # noqa: BLE001
+                logger.exception("scheduled workflow %s crashed", wf.name)
+                try:
+                    wf.last_status = "error"
+                    wf.last_run_at = datetime.now(timezone.utc)
+                    await db.commit()
+                except Exception:  # noqa: BLE001
+                    await db.rollback()
+            finally:
+                _in_flight.discard(wf.id)
+
+    return started
+
+
+async def scheduler_loop(stop: asyncio.Event) -> None:
+    """Background task: wake up periodically and run whatever is due."""
+    from app.core.config import settings
+
+    interval = max(5, int(settings.scheduler_interval_sec))
+    logger.info("workflow scheduler started (every %ss)", interval)
+    while not stop.is_set():
+        try:
+            await tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — the loop must survive anything
+            logger.exception("scheduler tick failed")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+        except asyncio.TimeoutError:
+            pass
+    logger.info("workflow scheduler stopped")

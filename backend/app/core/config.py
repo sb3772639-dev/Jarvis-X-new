@@ -74,6 +74,16 @@ class Settings(BaseSettings):
     desktop_agent_token: str = ""
     computer_use_enabled: bool = False
 
+    # ----- Workflow scheduler (daily / interval auto-runs) -----
+    scheduler_enabled: bool = True
+    scheduler_interval_sec: int = 60      # how often due workflows are checked
+    scheduler_max_runs_per_tick: int = 10  # safety cap per tick
+
+    # ----- Workflow scheduler (daily / interval auto-runs) -----
+    scheduler_enabled: bool = True
+    scheduler_interval_sec: int = 60      # how often due workflows are checked
+    scheduler_max_runs_per_tick: int = 10  # safety cap per tick
+
     # ----- Ops -----
     smtp_host: str = ""
     smtp_port: int = 587

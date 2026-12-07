@@ -119,6 +119,27 @@ account lock nahi hota — bas code dobara generate karein.
 - Steps JSON mein likhein, jaise:
   `{"steps":[{"agent":"finance","goal":"summarize overdue invoices"}]}`
 - **Pause / Activate / Delete** ek click se.
+- **Run now** — koi bhi workflow abhi foran chalayein (result usi waqt).
+
+**Daily scheduler kaise set karein (apne aap kaam):**
+1. **+ New workflow** → **Simple — apni zubaan mein** mode chunein.
+2. Likhen **Jarvis ko kya karna hai** — misal `company overview dikhao`.
+   (Agent chunna optional hai — warna platform khud chunta hai.)
+3. Trigger mein **schedule** chunein:
+   - **Daily at a fixed time** — misal `09:00` (server ke local time par).
+   - **Every N minutes** — misal `60` (har ghanta).
+4. **"Abhi se apne aap chalna shuru kar dein"** par tick lagayein → **Create**.
+   - Bina tick ke workflow ban jati hai lekin **paused** rehti hai
+     (card par **Activate** dabayen).
+5. Har run **Approvals / Agents → Runs** mein nazar aata hai, aur audit-log
+   mein `workflow.run` save hota hai.
+
+**Zaroori baatein:**
+- Scheduler backend ke saath chalta hai — backend band ho to scheduled runs
+  uske dobara chalne par ho jate hain (daily time guzar chuka ho to ek baar
+  chal jati hai).
+- **Emergency active** ho to koi scheduled workflow nahi chalegi.
+- Ek hi workflow dobara dobara ek saath nahi chalti (overlap protection).
 
 ---
 
@@ -234,6 +255,36 @@ Yahan aapki **asli security posture** dikhti hai (real data se):
   4. Jab token maange, paste karen.
   - Phir bhi: har computer-control action ko **aap approve** karte hain.
   - Emergency stop se dispatch foran ruk jata hai.
+
+**Agent kya-kar sakta hai (laptop control):**
+| Action | Kya karta hai | Default policy |
+|---|---|---|
+| `system_info`, `list_apps` | PC ki maloomat, installed apps | allow |
+| `list_dir`, `search_files` | Folder ki listing, file dhoondhna | allow |
+| `open_app`, `open_file`, `open_url` | App/file/website kholna | ask |
+| `read_file`, `screenshot` | File parhna, screen shot | ask |
+| `create_folder`, `move_file`, `copy_file` | Folder banana, file move/copy | ask |
+| `close_app`, `type_text` | Band karna, type karna | close=ask, type=**deny** |
+| `delete_file`, `run_command` | Delete ya koi command chalana | **deny** (opt-in) |
+
+- **ask** = har baar server approval + aapki local "Allow?" haan chahiye.
+- **deny** = kabhi nahi chalta — sirf aap `agent.json` ki policy badal kar
+  (aur server approval le kar) enable kar sakte hain.
+- File actions sirf **user folders** (home, OneDrive, Documents) tak mehdood
+  hain — `C:\Windows` jaisi jagah par rejected ho jate hain.
+- Har action `LOCALAPPDATA\JarvisX\agent.log` mein audit hota hai.
+
+**Agent khud start ho (laptop sambhalne ke liye):**
+1. Paired hone ke baad chalayen:
+   `python desktop\agent.py --install-autostart`
+2. Ye `%APPDATA%\...\Startup\JarvisXAgent.bat` bana deta hai — **admin rights
+   ki zaroorat nahi**, aur har Windows login par agent apne aap chalta hai.
+3. Check karna ho to: `python desktop\agent.py --status`
+4. Wapas hatana ho: `python desktop\agent.py --uninstall-autostart`
+
+> **Zaroori:** Laptop control server par **`COMPUTER_USE_ENABLED=true`** ke
+> baghair OFF rehta hai (safety default). Local `backend/.env` mein ye likha
+> hona chahiye aur backend restart hona chahiye.
 - **About** — aapka account, organization, role, MFA status.
 
 ---

@@ -12,21 +12,24 @@
 
 ---
 
-## 1. 🔴 Scheduled workflows actually run nahi hote
+## 1. 🟡 Scheduled workflows ab chalte hain — event triggers abhi nahi
 
-**Kya hai:** `/dashboard/workflows` par aap `trigger_type = schedule` ya
-`event` wali workflow bana sakte hain. Definition save ho jati hai, aur woh
-`workflows` table mein **sahi se dikhti hai**.
+**Kya hai:** Backend ke saath ek **workflow scheduler** chalta hai
+(`app/core/scheduler.py`). `trigger_type = schedule` wali workflows apne aap
+chalti hain — `{"daily_at": "09:00"}` (din mein ek baar) ya
+`{"interval_minutes": 30}` (har N minute) ke hisaab se. Har run **audit-log**
+hota hai, `run_count`/`last_run_at` update hota hai, aur **emergency stop**
+sab rok deta hai. Workflows page se **Run now** se abhi bhi chala sakte hain.
 
-**Kya nahi hai:** Koi **scheduler/cron worker** nahi hai jo waqt par unhein
-**khud chalaye**. `run_count` sirf tab badhta hai jab workflow manually ya
-agent ke zariye chalti hai.
+**Kya nahi hai:** `trigger_type = event` (data change par chalna) abhi bhi
+**implement nahi** — sirf `manual` aur `schedule` chalte hain.
 
-**Asar:** Schedule wali workflow abhi "planned" hai, "running" nahi.
+**Asar:** Daily/interval automation kaam karta hai. Event-based automation
+("jab bhi naya lead aaye kaam shuru karo") planned hai, running nahi.
 
-**Kaise theek karein:** `APScheduler` ya ek alag worker process jo
-`workflows` table scan kare aur `run_agent()` call kare. Event-trigger ke
-liye backend ke mutation hooks mein hook chahiye.
+**Kaise theek karein:** Mutation hooks (lead/task create) mein
+`event` workflows ka scan — `scheduler.py` ka `tick()` hi dobara call karna
+hai, sirf trigger-filters badalne hain.
 
 ---
 
@@ -213,8 +216,8 @@ gaya. Urdu text dikh jata hai, lekin layout left-to-right hi rahega.
 
 ## 13. 🔴 Load/performance testing nahi hui
 
-**Kya hai:** 62 automated tests (isolation, RBAC, MFA, billing honesty,
-injection guard, rate-limit) pass hote hain.
+**Kya hai:** 79 automated tests (isolation, RBAC, MFA, billing honesty,
+injection guard, rate-limit, scheduler, desktop actions) pass hote hain.
 
 **Kya nahi hai:** **koi load test nahi** (Locust/k6), **koi benchmark nahi**.
 Isliye "kitne users handle honge" ka koi measured jawab nahi hai —
@@ -237,14 +240,14 @@ reference** hain, **kaam karta hua UI nahi**.
 
 | # | Cheez | Status |
 |---|---|---|
-| 1 | Scheduled/event workflows auto-run | 🔴 Not built |
+| 1 | Scheduled workflows auto-run | 🟡 Schedule works; event triggers not built |
 | 2 | Redis-backed rate limiting | 🟡 In-process only |
 | 3 | UI translation (English/Urdu/Roman Urdu) | 🟡 Chat only |
 | 4 | Real payments (Stripe/JazzCash/Easypaisa) | ⚪ Needs credentials |
 | 5 | Real outbound email | ⚪ Needs SMTP |
 | 6 | LLM-quality AI (Ollama model) | 🟡 Offline fallback active |
 | 7 | Docker images build | 🔴 Docker not installed |
-| 8 | CI pipeline execution | 🔴 No git commits yet |
+| 8 | CI pipeline execution | 🟡 Committed; GitHub remote/Actions pending |
 | 9 | Desktop agent pairing E2E | 🟡 Halves tested separately |
 | 10 | Redis usage (cache/queue) | 🟡 Package only |
 | 11 | PostgreSQL + Alembic migrations | 🟡 SQLite only, no Alembic |

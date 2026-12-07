@@ -14,6 +14,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 from sqlalchemy import select
@@ -616,10 +617,23 @@ async def t_send_email(ctx: ToolContext, to: str, subject: str, body: str) -> di
 
 @tool(
     "computer_control",
-    "Request a Windows computer action (open app, file op). REQUIRES human approval and a paired desktop agent.",
+    "Request a Windows computer action (open app/file, list or read files, search, "
+    "move/copy/delete a file, create folder, open URL, close app, run a program, "
+    "screenshot, type text). REQUIRES human approval and a paired desktop agent.",
     _obj({
-        "action": {"type": "string", "enum": ["open_app", "open_file", "type_text", "screenshot"]},
-        "target": {"type": "string"},
+        "action": {"type": "string", "enum": [
+            "system_info", "list_apps",
+            "open_app", "open_file", "type_text", "screenshot",
+            "list_dir", "read_file", "search_files", "create_folder",
+            "move_file", "copy_file", "delete_file", "open_url",
+            "close_app", "run_command",
+        ]},
+        "target": {"type": "string", "description": (
+            "Action target. Paths must be inside user folders. For move_file/"
+            "copy_file use {\"src\":...,\"dst\":...} or 'src -> dst'. For "
+            "search_files use 'pattern' or 'dir::pattern'. For run_command "
+            "use {\"cmd\":...,\"args\":[...]} or 'program arg1 arg2'."
+        )},
     }, ["action", "target"]),
     risk="system",
 )
@@ -720,6 +734,28 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
             "subject": subject,
             "body": goal[:2000],
         }
+
+    # File/laptop actions: only when the goal names a real path or URL —
+    # never guess a target (an empty target would create a useless approval).
+    path_m = re.search(
+        r'([A-Za-z]:\\[^\s"\'|<>]+|~[/\\][^\s"\'|<>]+|https?://[^\s"\'|<>]+)', goal
+    )
+    if path_m:
+        target = path_m.group(1).rstrip(".,)")
+        if target.lower().startswith(("http://", "https://")):
+            if any(t in g for t in ("open", "visit", "kholo", "website", "url")):
+                return "computer_control", {"action": "open_url", "target": target}
+        elif any(t in g for t in ("delete", "remove", "hatao", "mitao")):
+            return "computer_control", {"action": "delete_file", "target": target}
+        elif any(t in g for t in ("read", "padho", "parho", "dikhao")):
+            return "computer_control", {"action": "read_file", "target": target}
+        elif any(t in g for t in ("list", "folder", "directory", "kholein")):
+            return "computer_control", {"action": "list_dir", "target": target}
+        elif any(t in g for t in ("open", "kholo", "launch")):
+            return "computer_control", {"action": "open_file", "target": target}
+    elif any(t in g for t in ("list files", "files dikhao", "folder dikhao",
+                              "directory dikhao")):
+        return "computer_control", {"action": "list_dir", "target": str(Path.home())}
     rules: list[tuple[tuple[str, ...], str, dict]] = [
         (("invoice", "bill", "finance", "revenue", "paisa"), "financial_summary", {}),
         (("lead", "pipeline", "sales", "deal"), "crm_summary", {}),

@@ -40,11 +40,20 @@ export default function WorkflowsPage() {
   const [form, setForm] = useState({
     name: "",
     description: "",
+    mode: "simple", // simple (plain language) | advanced (JSON)
+    task: "", // plain-language goal, e.g. "show company overview"
+    agent: "", // "" = let the orchestrator pick
+    activate: true, // auto-run right away when schedule is chosen
     trigger_type: "manual",
+    schedule_mode: "daily", // daily | interval
+    daily_at: "09:00",
+    interval_minutes: "60",
     steps: "[]",
   });
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [runningId, setRunningId] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -66,32 +75,114 @@ export default function WorkflowsPage() {
     e.preventDefault();
     setBusy(true);
     setError("");
+
+    // --- simple mode: plain language -> a single agent step, no JSON ---
     let definition: Record<string, unknown>;
-    try {
-      definition = JSON.parse(form.steps || "{}") as Record<string, unknown>;
-    } catch {
-      setError("Steps must be valid JSON (e.g. {\"steps\":[…]}).");
-      setBusy(false);
-      return;
+    let name = form.name.trim();
+    if (form.mode === "simple") {
+      const goal = form.task.trim();
+      if (!goal) {
+        setError("Pehle likhen Jarvis ko kya karna hai (misal: company overview dikhao).");
+        setBusy(false);
+        return;
+      }
+      const step: Record<string, unknown> = { goal };
+      if (form.agent) step.agent = form.agent;
+      definition = { steps: [step] };
+      if (!name) name = goal.length > 60 ? `${goal.slice(0, 57)}…` : goal;
+    } else {
+      try {
+        definition = JSON.parse(form.steps || "{}") as Record<string, unknown>;
+      } catch {
+        setError("Steps must be valid JSON (e.g. {\"steps\":[…]}).");
+        setBusy(false);
+        return;
+      }
+      if (!name) {
+        setError("Naam likhen.");
+        setBusy(false);
+        return;
+      }
     }
+
+    let trigger_config: Record<string, unknown> = {};
+    if (form.trigger_type === "schedule") {
+      if (form.schedule_mode === "daily") {
+        if (!/^\d{2}:\d{2}$/.test(form.daily_at)) {
+          setError("Daily time must be HH:MM (e.g. 09:00).");
+          setBusy(false);
+          return;
+        }
+        trigger_config = { daily_at: form.daily_at };
+      } else {
+        const mins = Number(form.interval_minutes);
+        if (!Number.isFinite(mins) || mins < 5) {
+          setError("Interval must be at least 5 minutes.");
+          setBusy(false);
+          return;
+        }
+        trigger_config = { interval_minutes: mins };
+      }
+    }
+
+    // Only auto-activate when the user asked for a schedule AND ticked the
+    // box — manual workflows stay paused by default.
+    const activate =
+      form.trigger_type === "schedule" && form.activate;
+
     try {
-      await api("/work/workflows", {
+      const res = await api<{ id: string; is_active: boolean }>("/work/workflows", {
         method: "POST",
         json: {
-          name: form.name,
+          name,
           description: form.description || null,
           trigger_type: form.trigger_type,
-          trigger_config: {},
+          trigger_config,
           definition,
+          is_active: activate,
         },
       });
-      setForm({ name: "", description: "", trigger_type: "manual", steps: "[]" });
+      setForm({
+        name: "", description: "", mode: "simple", task: "", agent: "",
+        activate: true, trigger_type: "manual",
+        schedule_mode: "daily", daily_at: "09:00", interval_minutes: "60",
+        steps: "[]",
+      });
       setShowForm(false);
       await load();
+      if (activate) {
+        setNotice(`"${name}" ab khud chalega — har ${
+          form.schedule_mode === "daily"
+            ? `din ${form.daily_at}`
+            : `${form.interval_minutes} minute`
+        } par.`);
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Create failed");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function runNow(w: Workflow) {
+    setRunningId(w.id);
+    setError("");
+    try {
+      const res = await api<{ status: string; run_count: number; last_run_at: string | null }>(
+        `/work/workflows/${w.id}/run`,
+        { method: "POST" },
+      );
+      setItems((ws) =>
+        ws.map((x) =>
+          x.id === w.id
+            ? { ...x, run_count: res.run_count, last_run_at: res.last_run_at, last_status: res.status }
+            : x,
+        ),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Run failed");
+    } finally {
+      setRunningId(null);
     }
   }
 
@@ -125,7 +216,7 @@ export default function WorkflowsPage() {
     <div>
       <SectionTitle
         title="Workflows"
-        subtitle="Trigger → steps → result. Schedules and events run through the agent orchestrator."
+        subtitle="Tell Jarvis what to do in plain language, pick when it should run — it does the rest."
         action={
           canManage ? (
             <Button onClick={() => setShowForm((v) => !v)}>
@@ -141,12 +232,72 @@ export default function WorkflowsPage() {
         </div>
       )}
 
+      {notice && (
+        <div
+          role="status"
+          className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-100"
+        >
+          <span>{notice}</span>
+          <button
+            type="button"
+            className="text-emerald-200/70 hover:text-white"
+            onClick={() => setNotice("")}
+            aria-label="Dismiss"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {showForm && canManage && (
         <Card className="mb-5">
           <form onSubmit={create} className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant={form.mode === "simple" ? "primary" : "ghost"}
+                onClick={() => setForm({ ...form, mode: "simple" })}
+              >
+                Simple — apni zubaan mein
+              </Button>
+              <Button
+                type="button"
+                variant={form.mode === "advanced" ? "primary" : "ghost"}
+                onClick={() => setForm({ ...form, mode: "advanced" })}
+              >
+                Advanced (JSON)
+              </Button>
+            </div>
+
+            {form.mode === "simple" && (
+              <>
+                <Textarea
+                  label="Jarvis ko kya karna hai?"
+                  rows={3}
+                  required
+                  value={form.task}
+                  onChange={(e) => setForm({ ...form, task: e.target.value })}
+                  placeholder="misal: company overview dikhao, ya overdue invoices ki summary do"
+                />
+                <Select
+                  label="Kaun sa agent kare (optional)"
+                  value={form.agent}
+                  onChange={(e) => setForm({ ...form, agent: e.target.value })}
+                >
+                  <option value="">Khud chun lein (recommended)</option>
+                  <option value="finance">Finance</option>
+                  <option value="crm">CRM / Sales</option>
+                  <option value="hr">HR</option>
+                  <option value="documents">Documents</option>
+                  <option value="computer">Computer (laptop control)</option>
+                  <option value="security">Security</option>
+                </Select>
+              </>
+            )}
+
             <Input
-              label="Name"
-              required
+              label={form.mode === "simple" ? "Name (optional)" : "Name"}
+              required={form.mode === "advanced"}
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               placeholder="Daily invoice reminder"
@@ -162,16 +313,61 @@ export default function WorkflowsPage() {
               onChange={(e) => setForm({ ...form, trigger_type: e.target.value })}
             >
               <option value="manual">manual — run on demand</option>
-              <option value="schedule">schedule — cron style</option>
+              <option value="schedule">schedule — auto-run daily / interval</option>
               <option value="event">event — on data change</option>
             </Select>
-            <Textarea
-              label="Definition (JSON)"
-              rows={5}
-              value={form.steps}
-              onChange={(e) => setForm({ ...form, steps: e.target.value })}
-              placeholder='{"steps":[{"agent":"finance","goal":"summarize overdue invoices"}]}'
-            />
+
+            {form.trigger_type === "schedule" && (
+              <>
+                <Select
+                  label="Schedule type"
+                  value={form.schedule_mode}
+                  onChange={(e) => setForm({ ...form, schedule_mode: e.target.value })}
+                >
+                  <option value="daily">Daily at a fixed time</option>
+                  <option value="interval">Every N minutes</option>
+                </Select>
+                {form.schedule_mode === "daily" ? (
+                  <Input
+                    label="Run at (server time, HH:MM)"
+                    type="time"
+                    value={form.daily_at}
+                    onChange={(e) => setForm({ ...form, daily_at: e.target.value })}
+                  />
+                ) : (
+                  <Input
+                    label="Run every N minutes (min 5)"
+                    type="number"
+                    min={5}
+                    value={form.interval_minutes}
+                    onChange={(e) => setForm({ ...form, interval_minutes: e.target.value })}
+                  />
+                )}
+                <label className="flex items-center gap-2 text-sm text-jx-muted">
+                  <input
+                    type="checkbox"
+                    checked={form.activate}
+                    onChange={(e) => setForm({ ...form, activate: e.target.checked })}
+                    className="h-4 w-4"
+                  />
+                  Abhi se apne aap chalna shuru kar dein
+                </label>
+                <p className="text-xs text-jx-muted">
+                  Scheduler har minute check karta hai. Emergency stop active ho to koi
+                  scheduled run nahi chalega.
+                </p>
+              </>
+            )}
+
+            {form.mode === "advanced" && (
+              <Textarea
+                label="Definition (JSON)"
+                rows={5}
+                value={form.steps}
+                onChange={(e) => setForm({ ...form, steps: e.target.value })}
+                placeholder='{"steps":[{"agent":"finance","goal":"summarize overdue invoices"}]}'
+              />
+            )}
             <div className="flex justify-end">
               <Button type="submit" disabled={busy}>
                 {busy ? "Creating…" : "Create workflow"}
@@ -204,11 +400,28 @@ export default function WorkflowsPage() {
                     {w.run_count} run{w.run_count === 1 ? "" : "s"} · last:{" "}
                     {fmtDateTime(w.last_run_at)}
                     {w.last_status ? ` (${w.last_status})` : ""}
+                    {w.trigger_type === "schedule" && (
+                      <>
+                        {" · "}
+                        {typeof w.trigger_config?.daily_at === "string"
+                          ? `daily at ${w.trigger_config.daily_at}`
+                          : typeof w.trigger_config?.interval_minutes === "number"
+                            ? `every ${w.trigger_config.interval_minutes} min`
+                            : "schedule (not configured)"}
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="flex gap-2">
                   {canManage && (
                     <>
+                      <Button
+                        variant="ghost"
+                        onClick={() => void runNow(w)}
+                        disabled={runningId === w.id}
+                      >
+                        {runningId === w.id ? "Running…" : "Run now"}
+                      </Button>
                       <Button variant="ghost" onClick={() => void toggle(w)}>
                         {w.is_active ? "Pause" : "Activate"}
                       </Button>
