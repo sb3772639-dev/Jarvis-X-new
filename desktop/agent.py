@@ -774,7 +774,11 @@ def self_test() -> int:
     st = autostart_status()
     assert autostart_path().name == "JarvisXAgent.bat"
     assert isinstance(st["installed"], bool) and "paired" in st
-    print(f"autostart     : OK (installed={st['installed']}, paired={st['paired']})")
+    body = autostart_content("http://localhost:8000", sys.executable,
+                             str(Path(__file__).resolve()))
+    body.encode("ascii")  # cmd.exe would mangle non-ASCII batch files
+    assert "--poll 5" in body and body.startswith("@echo off")
+    print(f"autostart     : OK (installed={st['installed']}, paired={st['paired']}, ascii=yes)")
 
     print("SELF-TEST PASSED")
     return 0
@@ -790,6 +794,21 @@ def autostart_path() -> Path:
     return startup_dir() / "JarvisXAgent.bat"
 
 
+def autostart_content(server: str, runner: str, agent_file: str) -> str:
+    """Build the .bat body. Pure ASCII on purpose: cmd.exe reads batch files
+    in the OEM codepage, so a UTF-8 em dash can corrupt the file."""
+    lines = [
+        "@echo off",
+        "rem JARVIS X desktop agent - starts at login (installed by agent.py)",
+        f'if not exist "{startup_dir()}" mkdir "{startup_dir()}"',
+        f'"{runner}" "{agent_file}" --server {server.rstrip("/")} --poll 5',
+        "",
+    ]
+    text = "\r\n".join(lines)
+    text.encode("ascii")  # raises if anything non-ASCII sneaks in
+    return text
+
+
 def install_autostart(server: str | None = None) -> Path:
     """Create a Startup entry so the agent runs at Windows login.
 
@@ -803,15 +822,9 @@ def install_autostart(server: str | None = None) -> Path:
     pyw = py.replace("python.exe", "pythonw.exe")
     runner = pyw if Path(pyw).exists() else py
     agent_file = str(Path(__file__).resolve())
-    lines = [
-        "@echo off",
-        "rem JARVIS X desktop agent — starts at login (installed by agent.py)",
-        f'if not exist "{startup_dir()}" mkdir "{startup_dir()}"',
-        f'"{runner}" "{agent_file}" --server {srv} --poll 5',
-        "",
-    ]
     path = autostart_path()
-    path.write_text("\r\n".join(lines), encoding="utf-8")
+    path.write_text(autostart_content(srv, runner, agent_file),
+                    encoding="ascii", errors="strict")
     logger.info("autostart installed: %s", path)
     return path
 
