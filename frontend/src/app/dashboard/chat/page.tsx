@@ -4,6 +4,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, EmptyState, SectionTitle, Textarea } from "@/components/ui";
 import { api } from "@/lib/api";
+import {
+  SPEECH_LANGS,
+  speak,
+  stopSpeaking,
+  ttsSupported,
+  useDictation,
+} from "@/lib/speech";
 
 type Msg = {
   role: "user" | "assistant";
@@ -29,6 +36,19 @@ export default function ChatPage() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
+  const [voiceLang, setVoiceLang] = useState("en-US");
+  const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
+
+  // Voice input: streams into the box while listening, sends when you stop
+  // talking (or click the mic again).
+  const dictation = useDictation({
+    lang: voiceLang,
+    onInterim: (text) => setInput(text),
+    onFinal: (text) => {
+      setInput("");
+      void send(text);
+    },
+  });
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -37,6 +57,7 @@ export default function ChatPage() {
   async function send(text?: string) {
     const content = (text ?? input).trim();
     if (!content || busy) return;
+    stopSpeaking(); // don't talk over a new question
     setError("");
     setMessages((m) => [...m, { role: "user", content }]);
     setInput("");
@@ -138,6 +159,24 @@ export default function ChatPage() {
 
                 {m.role === "assistant" && (
                   <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-jx-line/60 pt-2">
+                    {ttsSupported() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (speakingIdx === i) {
+                            stopSpeaking();
+                            setSpeakingIdx(null);
+                          } else {
+                            speak(m.content, voiceLang);
+                            setSpeakingIdx(i);
+                          }
+                        }}
+                        className="rounded-full border border-jx-line px-2.5 py-0.5 text-[11px] text-jx-muted transition hover:border-cyan-400/60 hover:text-cyan-300"
+                        aria-label={speakingIdx === i ? "Stop reading aloud" : "Read aloud"}
+                      >
+                        {speakingIdx === i ? "◼ Stop" : "🔊 Sunen"}
+                      </button>
+                    )}
                     {m.language && (
                       <Badge status="active" label={m.language.replace("_", " ")} />
                     )}
@@ -182,6 +221,35 @@ export default function ChatPage() {
               {error}
             </div>
           )}
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-[11px] text-jx-muted">
+              Voice
+              <select
+                value={voiceLang}
+                onChange={(e) => setVoiceLang(e.target.value)}
+                disabled={dictation.listening}
+                className="rounded-md border border-jx-line bg-jx-panel-2 px-2 py-1 text-[11px] text-jx-text outline-none focus:border-cyan-400/60"
+              >
+                {SPEECH_LANGS.map((l) => (
+                  <option key={l.code} value={l.code} title={l.hint}>
+                    {l.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="text-[11px] text-jx-muted">
+              {dictation.listening
+                ? "● Sun raha hoon… dobara click = bhej do"
+                : "Bolen — Jarvis sun kar khud bhej dega"}
+            </span>
+          </div>
+
+          {dictation.error && (
+            <div role="alert" className="mb-2 text-sm text-amber-300">
+              {dictation.error}
+            </div>
+          )}
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -199,9 +267,28 @@ export default function ChatPage() {
                   void send();
                 }
               }}
-              placeholder="Ask Jarvis… (Enter to send, Shift+Enter for newline)"
+              placeholder={
+                dictation.listening
+                  ? "Sun raha hoon…"
+                  : "Ask Jarvis… (Enter to send, Shift+Enter for newline)"
+              }
               aria-label="Message"
             />
+            {dictation.supported && (
+              <button
+                type="button"
+                onClick={dictation.toggle}
+                aria-label={dictation.listening ? "Stop and send" : "Speak"}
+                title={dictation.listening ? "Stop & send" : "Bol kar kaam karwayen"}
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition ${
+                  dictation.listening
+                    ? "border-red-400/70 bg-red-500/20 text-red-200 animate-pulse"
+                    : "border-jx-line bg-jx-panel-2 text-jx-muted hover:border-cyan-400/60 hover:text-cyan-300"
+                }`}
+              >
+                {dictation.listening ? "◼" : "🎤"}
+              </button>
+            )}
             <Button type="submit" disabled={busy || !input.trim()}>
               {busy ? "…" : "Send ➤"}
             </Button>

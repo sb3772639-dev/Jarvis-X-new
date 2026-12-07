@@ -172,6 +172,29 @@ account lock nahi hota — bas code dobara generate karein.
 **Agar jawab na aaye:** Ollama install nahi hai? Chat phir bhi chalta hai
 (offline fallback). Behtar jawab ke liye `README.md` mein Ollama setup dekhen.
 
+### Voice — bolen, Jarvis khud likh kar bhej de
+
+**Aap kya karte hain:**
+1. Chat page par neeche **🎤** dabayen.
+2. Pehli baar browser mic ki **ijazat maangega** → **Allow** karen.
+3. **Zubaan chunein** — `English` ya `اردو (Urdu)`.
+4. Bolna shuru karen. Aapki awaz **live** box mein likhti jayegi.
+5. Rukne par Jarvis **khud send** kar deta hai — alag se Send dabane ki
+   zaroorat nahi. Ya beech mein **◼** dabayen (tab bhi bhej deta hai).
+
+**Awaaz se jawab sunna:** Har jawab ke neeche **🔊 Sunen** — Windows ki
+local voice use hoti hai (internet ki zaroorat nahi).
+
+**Imandari se 3 baatein:**
+- **Bolna Chrome ya Edge mein kaam karta hai** (Windows 10 par Edge pehle se
+  maujood hai). Firefox mein sirf sunna chalta hai, bolna nahi.
+- **Sunne ki service online hai** — Chrome Google ko, Edge Microsoft ko awaz
+  bhejta hai. Iske liye koi paid API key nahi chahiye, lekin awaz aap ke
+  computer par process **nahi** hoti.
+- **"Roman Urdu" bolna = English mein recognize hoga.** Urdu ke liye `اردو`
+  chunein to sahi likhega; English chunein to Roman-Urdu accent par angrezi
+  lafz likhega (accuracy kam hoti hai).
+
 ---
 
 ## 6. Approvals Center — `/dashboard/approvals`
