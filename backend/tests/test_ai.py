@@ -51,8 +51,12 @@ async def test_providers_status_honest(client, owner):
     r = await client.get("/api/v1/ai/providers", headers=h)
     assert r.status_code == 200
     data = r.json()
-    assert data["ollama"]["healthy"] is False  # Ollama not installed here
-    assert data["ollama"]["hint"]
+    # Whether Ollama happens to be installed on this machine is NOT our call —
+    # but the report must be honest: a failure must come with a hint.
+    healthy = data["ollama"]["healthy"]
+    assert isinstance(healthy, bool)
+    if not healthy:
+        assert data["ollama"]["hint"]
     assert data["openai_compat"]["configured"] is False
     assert data["offline_fallback"]["always_available"] is True
 

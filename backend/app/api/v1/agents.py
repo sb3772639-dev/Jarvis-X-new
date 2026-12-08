@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Annotated, Literal
@@ -15,6 +16,8 @@ from app.core.deps import CurrentUser, DbSession, require_permission
 from app.core.errors import Conflict, Forbidden, NotFound
 from app.models.ai import AgentRun
 from app.models.work import Approval, EmergencyStop
+
+logger = logging.getLogger("jarvis.agents")
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
@@ -395,6 +398,84 @@ async def desktop_jobs(request: Request, db: DbSession) -> dict:
         "computer_use_enabled": st.computer_use_enabled,
         "emergency_stop": bool(stop and stop.active),
         "jobs": jobs,
+    }
+
+
+class VoiceCommandIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    locale: str | None = None
+
+
+@router.post("/voice-command")
+async def voice_command(body: VoiceCommandIn, request: Request, db: DbSession) -> dict:
+    """Run a spoken command captured by the desktop voice daemon.
+
+    Auth: the paired desktop agent token — the same trust level as job
+    dispatch. The command executes as the organization's ACTIVE OWNER
+    (the rule the workflow scheduler already uses), so a voice command can
+    never outrank the organisation's real roles. Everything the orchestrator
+    does still applies: injection guard, approval gates, audit, emergency stop.
+    """
+    org_id, err = _desktop_org_from_request(request, db)
+    if not org_id:
+        from app.core.errors import Unauthorized
+
+        raise Unauthorized(err or "unauthorized")
+
+    from app.core.errors import EmergencyStopActive
+    from app.core.scheduler import _resolve_actor
+    from app.modules.agents.orchestrator import run_agent
+
+    stop = await db.get(EmergencyStop, org_id)
+    if stop and stop.active:
+        return {
+            "status": "stopped",
+            "emergency_stop": True,
+            "reply": "Emergency stop is active — nothing is being run.",
+        }
+
+    actor = await _resolve_actor(db, org_id, None)
+    if not actor:
+        return {
+            "status": "error",
+            "reply": "This organization has no active owner, so I cannot act.",
+        }
+    user_id, role = actor
+
+    text = (body.text or "").strip()
+    if not text:
+        return {"status": "error", "reply": "I did not catch any words."}
+
+    try:
+        run = await run_agent(
+            db=db, org_id=org_id, user_id=user_id, role=role,
+            goal=text, locale=body.locale,
+        )
+    except EmergencyStopActive:
+        return {"status": "stopped", "emergency_stop": True,
+                "reply": "Emergency stop is active."}
+    except Exception as exc:  # noqa: BLE001 — a voice failure must not 500
+        logger.exception("voice command failed")
+        return {"status": "error",
+                "reply": f"Sorry — that command failed ({type(exc).__name__})."}
+
+    if run.run_id:
+        await db.commit()
+
+    await record_audit(
+        db, organization_id=org_id, action="agent.voice_command",
+        actor_user_id=user_id, entity="agent_run", entity_id=run.run_id or None,
+        detail={"agent": run.agent, "status": run.status},
+    )
+    await db.commit()
+
+    return {
+        "status": run.status,
+        "reply": run.result,
+        "agent": run.agent,
+        "language": run.language,
+        "approvals": run.approvals,
+        "emergency_stop": False,
     }
 
 

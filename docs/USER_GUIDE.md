@@ -169,8 +169,9 @@ account lock nahi hota — bas code dobara generate karein.
 > karta aur computer control nahi chalata. Aisi har cheez **Approvals
 > Center** mein pending aa jati hai — **aap** approve ya reject karte hain.
 
-**Agar jawab na aaye:** Ollama install nahi hai? Chat phir bhi chalta hai
-(offline fallback). Behtar jawab ke liye `README.md` mein Ollama setup dekhen.
+**Agar jawab slow aaye:** Ollama ab installed hai (`qwen2.5:1.5b`), par
+**pehla jawab ~20 sec** leta hai (model load hota hai) — CPU hai, GPU nahi.
+Agar `OFFLINE MODE` badge dikhe to Ollama band hoga: `ollama serve` chalayen.
 
 ### Voice — bolen, Jarvis khud likh kar bhej de
 
@@ -194,6 +195,45 @@ local voice use hoti hai (internet ki zaroorat nahi).
 - **"Roman Urdu" bolna = English mein recognize hoga.** Urdu ke liye `اردو`
   chunein to sahi likhega; English chunein to Roman-Urdu accent par angrezi
   lafz likhega (accuracy kam hoti hai).
+
+### Hey Jarvis — laptop khulta hi Jarvis bolne lagta hai (desktop listener)
+
+Ye **browser se alag** cheez hai: ek chhoti si background service jo Windows
+login par apne aap chalu ho jati hai aur **mic band kiye baghair** sunti rehti
+hai. Aapko page kholna nahi parta.
+
+**Aap kya karte hain (sirf ek dafa):**
+1. Terminal mein (venv wale Python se):
+   `python desktop\voice.py --self-test`
+   → Saari 6 cheezein `OK` aani chahiye (config, server, wake model, mic,
+   transcribe, speak).
+2. Sunne ke liye:
+   `python desktop\voice.py`
+   Ya phir: `python desktop\agent.py --voice`
+3. Ab bolen **"Hey Jarvis"** → ek **beep** hogi → apna hukum bolen → Jarvis
+   **bol kar jawab** dega.
+4. `--install-autostart` kar chuke hain to ye **har Windows login par apne aap**
+   shuru ho jata hai (Startup entry `JarvisXAgent.bat` dono ko start karti hai).
+
+**Zubaan:** `--lang en-US` (default) ya `--lang ur-PK` (Urdu speech).
+Roz ki setting: Startup entry mein `--lang` likha hota hai — badalna ho to
+`python desktop\agent.py --install-autostart` dobara chalayen.
+
+**Imandari se — 4 baatein:**
+- **"Hey Jarvis" sunna bilkul local hai** (openWakeWord + ONNX). Kuch bhi
+  internet par nahi jata jab tak wake word na sunayi de.
+- **Aapka hukum sunna (transcription) free Google service par hai** — iske liye
+  internet chahiye aur **awaz internet par jati hai**. Koi API key nahi chahiye.
+- **Roman Urdu free mein transcribe nahi hota** — bolen English ya Urdu
+  (`--lang ur-PK`). Roman Urdu type karna chat page par hamesha chalta hai.
+- **Server (backend) ON hona zaroori hai**, warna Jarvis jawab nahi de sakta.
+  Agar mic kisi aur app mein busy ho to 5 second baad khud try karta hai.
+
+**Debug:**
+- Listener ka log (pythonw mein console nahi hota):
+  `%LOCALAPPDATA%\JarvisX\voice.log`
+- Sunai kam ya zyada de? `--threshold 0.4` (zyada sensitive) ya `0.6` (kam).
+- Sirf ek dafa test karna ho: `python desktop\voice.py --once`
 
 ---
 
@@ -301,13 +341,18 @@ Yahan aapki **asli security posture** dikhti hai (real data se):
 1. Paired hone ke baad chalayen:
    `python desktop\agent.py --install-autostart`
 2. Ye `%APPDATA%\...\Startup\JarvisXAgent.bat` bana deta hai — **admin rights
-   ki zaroorat nahi**, aur har Windows login par agent apne aap chalta hai.
+   ki zaroorat nahi**, aur har Windows login par **dono cheezein** apne aap
+   chalti hain: (a) desktop agent, aur (b) **"Hey Jarvis" voice listener**.
 3. Check karna ho to: `python desktop\agent.py --status`
 4. Wapas hatana ho: `python desktop\agent.py --uninstall-autostart`
 
 > **Zaroori:** Laptop control server par **`COMPUTER_USE_ENABLED=true`** ke
 > baghair OFF rehta hai (safety default). Local `backend/.env` mein ye likha
 > hona chahiye aur backend restart hona chahiye.
+>
+> **Voice listener chalane ke liye Python venv use karen**
+> (`backend\.venv\Scripts\python.exe`) — usi mein mic/wake-word packages
+> installed hain. Aur backend (port 8000) on hona chahiye.
 - **About** — aapka account, organization, role, MFA status.
 
 ---

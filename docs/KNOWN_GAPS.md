@@ -104,24 +104,32 @@ na gaya ho. Invite link screen par dikh jata hai — use khud share karein.
 
 ---
 
-## 6. 🟡 Ollama install nahi — AI offline fallback par hai
+## 6. 🟢 Ollama chal raha hai — par model chhota hai (1.5B)
 
-**Kya hai:** Provider chain: **Ollama (default) → offline fallback**. Ollama
-na mile to `OfflineFallbackProvider` chalta hai — platform **poora usable
-rehta hai** (chat jawab deta hai, agents tools chalate hain, badges batate
-hain ke `OFFLINE MODE` hai).
+**Kya hai:** Ollama **installed aur running** hai (`v0.40.21`), model
+**`qwen2.5:1.5b` (986 MB) pulled** hai. Health `ai.ollama: true` dikhata hai,
+aur chat ab **asli LLM** se jawab deta hai (`provider: "ollama"`,
+`offline_fallback: false`). Provider ab **auto model discovery** karta hai:
+agar configured model (`qwen2.5:3b`) mojood na ho to jo bhi installed hai wahi
+use ho jata hai — 404 par offline fallback nahi girta.
 
-**Kya nahi hai:** Aapki machine par **Ollama installed nahi hai** (aur
-download karne ke liye aapki permission chahiye). Isliye AI ke jawab
-**rule-based/template wale** hain, **LLM-quality nahi**.
+**Kya nahi hai:**
+- Model **1.5B ka hai**, isliye jawab **LLM-quality par chhota** hai (3B/7B
+  jitna achha nahi). Bada model abhi tak download nahi hua.
+- **`qwen2.5:3b` (1.9 GB) do baar download** hui — dono dafa network ne
+  **EOF** de diya (87% par ruk kar). Internet unstable hai.
+- Pehla jawab **~20 second** leta hai (model RAM mein load hota hai); uske
+  baad CPU par **5–15 sec**. GPU nahi hai (Intel HD 520), isliye yeh
+  expected hai.
 
-**Kaise chalayein:**
-1. `https://ollama.com` se Ollama install karen (aap khud).
-2. `ollama pull llama3.2:3b` (8 GB RAM ke liye chhota model — 3B best hai).
-3. Backend restart karen. Health check `ai.ollama: true` dikha dega.
+**Aage kaise behtar karein (aap ya koi bhi):**
+1. `ollama pull qwen2.5:3b` — resume support hai, toorna par dobara chalayen.
+2. Ya `ollama pull qwen2.5:0.5b` (297 MB, tez) agar speed zyada chahiye.
+3. Model change karne ke liye `backend/.env` mein `OLLAMA_MODEL=...` likhen
+   aur backend restart karen.
 
-**Note:** Intel HD 520 (no GPU) par bhi 3B model CPU par chalta hai — slow
-hoga (2–10 sec), lekin chalega.
+**Note:** Abhi `qwen2.5:1.5b` hi installed hai — baaki models sirf
+`ollama list` mein dikhenge jab tak aap pull na karein.
 
 ---
 
@@ -236,6 +244,55 @@ reference** hain, **kaam karta hua UI nahi**.
 
 ---
 
+## 15. 🟡 Always-on voice listener ("Hey Jarvis") — kuch hadain
+
+**Kya hai:** `desktop/voice.py` — Windows login par apne aap chalne wali
+listener. Wake word **"Hey Jarvis" bilkul local** detect hota hai
+(openWakeWord + ONNX, offline), phir command record hoti hai, backend ke
+`POST /api/v1/agents/voice-command` par jati hai, aur jawab **Windows voice se
+bola** jata hai. `--self-test` **6/6 PASS**.
+
+**Kya nahi hai / hadain:**
+- **Transcription free Google Web Speech API par hai** — internet chahiye aur
+  **awaz vendor ko jati hai**. Koi API key nahi, lekin "fully offline" nahi hai.
+  Koi paid/local STT isliye nahi lagaya: zero budget + no GPU constraint.
+- **Roman Urdu transcribe nahi hota** (koi free recognizer nahi karta).
+  `--lang en-US` ya `--lang ur-PK` chalein; Roman Urdu **type** karna chat
+  page par hamesha chalta hai.
+- **Windows OS level par system-wide hotword nahi hai** — ye hamari apni
+  listener hai (apna mic stream). Agar koi aur app mic exclusively le le to
+  listener 5s wait karke retry karta hai, warna `voice.log` mein likhta hai.
+- **TTS Windows ki local voice** hai (`Microsoft David Desktop`). Urdu voice
+  installed na ho to Urdu text angrezi accent mein bolega.
+- **Backend ON hona zaroori hai** — listener sirf "sunta" hai, jawab backend
+  deta hai (aur wahi RBAC/approval/audit/emergency-stop lagata hai).
+
+**Verify:** `python desktop\voice.py --self-test` — aur log
+`%LOCALAPPDATA%\JarvisX\voice.log`.
+
+---
+
+## 16. 🟡 LinkedIn job draft — khud se LinkedIn page fetch nahi hota
+
+**Kya hai:** `draft_job_reply` tool **kaam karta hai** — job ka text (ya URL)
+daalo, Jarvis us job ke liye **tailored application message** bana deta hai
+(10 tests pass). `draft_followup` bhi asli CRM lead par match kar ke likhta hai.
+
+**Kya nahi hai:**
+- **LinkedIn ki koi free API nahi hai.** LinkedIn URLs aksar **login wall**
+  ke peeche hain, isliye URL fetch karne par tool saaf-saaf bolta hai:
+  *"Could not fetch that URL… Paste the job description text instead."*
+  (jaan-boojh ke koi fake draft nahi banaya jata).
+- **Kaam hamesha chalta hai:** job description **copy-paste** karo → draft
+  mil jayega. URL sirf tab kaam karta hai jab page public ho.
+- LinkedIn par **khud apply / khud message bhejna** nahi hai — woh approval
+  gate ke baghair nahi ho sakta, aur bina credentials ke mumkin bhi nahi.
+
+**Verify:** Chat mein bolen: *"ye job hai: <paste>… is ke liye application
+message likho"*.
+
+---
+
 ## Summary table
 
 | # | Cheez | Status |
@@ -245,7 +302,7 @@ reference** hain, **kaam karta hua UI nahi**.
 | 3 | UI translation (English/Urdu/Roman Urdu) | 🟡 Chat only |
 | 4 | Real payments (Stripe/JazzCash/Easypaisa) | ⚪ Needs credentials |
 | 5 | Real outbound email | ⚪ Needs SMTP |
-| 6 | LLM-quality AI (Ollama model) | 🟡 Offline fallback active |
+| 6 | LLM-quality AI (Ollama model) | 🟢 Ollama live — `qwen2.5:1.5b` pulled; bigger model pull interrupted (EOF) |
 | 7 | Docker images build | 🔴 Docker not installed |
 | 8 | CI pipeline execution | 🟡 Committed; GitHub remote/Actions pending |
 | 9 | Desktop agent pairing E2E | 🟡 Halves tested separately |
@@ -254,8 +311,10 @@ reference** hain, **kaam karta hua UI nahi**.
 | 12 | Full RTL layout | 🟡 Text works, layout LTR |
 | 13 | Load/performance testing | 🔴 Not done |
 | 14 | Mobile app / desktop GUI | 🔴 Not built |
+| 15 | Always-on voice listener ("Hey Jarvis") | 🟡 Self-test 6/6; STT needs internet, no Roman Urdu |
+| 16 | LinkedIn job auto-fetch + auto-apply | 🟡 Draft works from pasted text; no free LinkedIn API |
 
 **Sab se zaroori 3 cheezein** (agar aage badhana ho):
-1. **Ollama install** → AI ka jawab foran behtar ho jayega (#6).
+1. **Bada Ollama model** (`ollama pull qwen2.5:3b`) → AI jawab behtar ho jayega (#6).
 2. **SMTP set** → invites/emails asli mein jayenge (#5).
 3. **Stripe credentials** → payments live ho jayenge (#4).

@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+import locks
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [agent] %(message)s",
@@ -43,6 +45,9 @@ logger = logging.getLogger("jarvis.desktop")
 
 IS_WINDOWS = sys.platform == "win32"
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "JarvisX"
+
+# Kept alive for the whole process so the OS cannot drop the single-instance lock.
+_LOCK_HANDLE = None
 CONFIG_PATH = CONFIG_DIR / "agent.json"
 LOG_PATH = CONFIG_DIR / "agent.log"
 
@@ -666,7 +671,22 @@ def pair_interactively(server: str) -> None:
         print(f"⚠️ Could not reach server: {exc}")
 
 
+def acquire_single_instance(name: str) -> bool:
+    """Two agents polling would both execute the same approved action.
+
+    OS-level lock (see ``locks.py``) — a PID file alone is unsafe because a
+    dead PID can be re-issued to an unrelated process.
+    """
+    global _LOCK_HANDLE
+    ok, fh = locks.acquire(name, CONFIG_DIR)
+    _LOCK_HANDLE = fh
+    return ok
+
+
 def run_loop(cfg: AgentConfig) -> None:
+    if not acquire_single_instance("agent"):
+        print("Another desktop agent is already running — not starting a second one.")
+        return
     print(f"Agent polling {cfg.server_url} every {cfg.poll_seconds}s "
           f"(machine={cfg.machine_id[:8]}…) Ctrl+C to stop.")
     failures = 0
@@ -775,10 +795,12 @@ def self_test() -> int:
     assert autostart_path().name == "JarvisXAgent.bat"
     assert isinstance(st["installed"], bool) and "paired" in st
     body = autostart_content("http://localhost:8000", sys.executable,
-                             str(Path(__file__).resolve()))
+                             str(Path(__file__).resolve()),
+                             str(Path(__file__).resolve().with_name("voice.py")))
     body.encode("ascii")  # cmd.exe would mangle non-ASCII batch files
     assert "--poll 5" in body and body.startswith("@echo off")
-    print(f"autostart     : OK (installed={st['installed']}, paired={st['paired']}, ascii=yes)")
+    assert "voice.py" in body and "--lang en-US" in body
+    print(f"autostart     : OK (installed={st['installed']}, paired={st['paired']}, ascii=yes, voice=yes)")
 
     print("SELF-TEST PASSED")
     return 0
@@ -794,14 +816,21 @@ def autostart_path() -> Path:
     return startup_dir() / "JarvisXAgent.bat"
 
 
-def autostart_content(server: str, runner: str, agent_file: str) -> str:
+def autostart_content(server: str, runner: str, agent_file: str,
+                      voice_file: str | None = None) -> str:
     """Build the .bat body. Pure ASCII on purpose: cmd.exe reads batch files
     in the OEM codepage, so a UTF-8 em dash can corrupt the file."""
+    srv = server.rstrip("/")
     lines = [
         "@echo off",
         "rem JARVIS X desktop agent - starts at login (installed by agent.py)",
         f'if not exist "{startup_dir()}" mkdir "{startup_dir()}"',
-        f'"{runner}" "{agent_file}" --server {server.rstrip("/")} --poll 5',
+    ]
+    # The always-on "Hey Jarvis" listener starts first, in the background.
+    if voice_file:
+        lines.append(f'start "" /b "{runner}" "{voice_file}" --server {srv} --lang en-US')
+    lines += [
+        f'"{runner}" "{agent_file}" --server {srv} --poll 5',
         "",
     ]
     text = "\r\n".join(lines)
@@ -822,8 +851,10 @@ def install_autostart(server: str | None = None) -> Path:
     pyw = py.replace("python.exe", "pythonw.exe")
     runner = pyw if Path(pyw).exists() else py
     agent_file = str(Path(__file__).resolve())
+    voice_path = Path(__file__).resolve().with_name("voice.py")
+    voice_file = str(voice_path) if voice_path.exists() else None
     path = autostart_path()
-    path.write_text(autostart_content(srv, runner, agent_file),
+    path.write_text(autostart_content(srv, runner, agent_file, voice_file),
                     encoding="ascii", errors="strict")
     logger.info("autostart installed: %s", path)
     return path
@@ -863,6 +894,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="remove the login auto-start entry")
     parser.add_argument("--status", action="store_true",
                         help="show pairing + auto-start status as JSON")
+    parser.add_argument("--voice", action="store_true",
+                        help="run the always-on 'Hey Jarvis' voice listener")
+    parser.add_argument("--lang", default="en-US",
+                        help="voice transcription language (en-US or ur-PK)")
     args = parser.parse_args(argv)
 
     if args.self_test:
@@ -897,6 +932,12 @@ def main(argv: list[str] | None = None) -> int:
         cfg.server_url = args.server.rstrip("/")
         cfg.token = args.token
         cfg.save()
+    if args.voice:
+        # The always-on listener shares the pairing, so `--pair` covers both.
+        import voice  # noqa: PLC0415 — local to the desktop folder
+
+        return voice.main(["--server", cfg.server_url or args.server,
+                           "--lang", args.lang])
     if not cfg.token or not cfg.server_url:
         print("Not paired. Run: python agent.py --pair")
         return 2

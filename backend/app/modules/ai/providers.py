@@ -61,6 +61,7 @@ class OllamaProvider(BaseProvider):
     def __init__(self, base_url: str | None = None, default_model: str | None = None):
         self.base_url = (base_url or settings.ollama_base_url).rstrip("/")
         self.default_model = default_model or settings.ollama_model
+        self._models_cache: tuple[float, list[str]] | None = None
 
     async def healthy(self) -> bool:
         try:
@@ -80,6 +81,38 @@ class OllamaProvider(BaseProvider):
             pass
         return []
 
+    async def _installed_models(self) -> list[str]:
+        """Cached list of models that actually exist on this machine."""
+        import time as _time
+
+        now = _time.monotonic()
+        if self._models_cache and now - self._models_cache[0] < 60:
+            return self._models_cache[1]
+        models = await self.list_models()
+        self._models_cache = (now, models)
+        return models
+
+    async def resolve_model(self, requested: str | None = None) -> str | None:
+        """Pick a model that is really installed.
+
+        The configured default (e.g. ``qwen2.5:3b``) may not have been
+        pulled yet. Rather than failing into the offline fallback we fall
+        back to any installed model of the same family, then to the first
+        installed model. Returns ``requested`` untouched when the list is
+        unknown so the caller surfaces Ollama's own error.
+        """
+        want = requested or self.default_model
+        models = await self._installed_models()
+        if not models:
+            return want
+        if want in models:
+            return want
+        family = want.split(":")[0]
+        for name in models:
+            if name.split(":")[0] == family:
+                return name
+        return models[0]
+
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -89,8 +122,9 @@ class OllamaProvider(BaseProvider):
         temperature: float = 0.4,
         max_tokens: int = 2048,
     ) -> ProviderResult:
+        chosen = await self.resolve_model(model)
         payload: dict[str, Any] = {
-            "model": model or self.default_model,
+            "model": chosen,
             "messages": messages,
             "stream": False,
             "options": {"temperature": temperature, "num_predict": max_tokens},
@@ -99,6 +133,12 @@ class OllamaProvider(BaseProvider):
             payload["tools"] = tools
         async with httpx.AsyncClient(timeout=PROVIDER_TIMEOUT) as client:
             r = await client.post(f"{self.base_url}/api/chat", json=payload)
+            if r.status_code in (400, 404) and chosen != (model or self.default_model):
+                # Model vanished between listing and calling — retry once
+                # with whatever Ollama reports as installed.
+                self._models_cache = None
+                payload["model"] = await self.resolve_model(model)
+                r = await client.post(f"{self.base_url}/api/chat", json=payload)
             r.raise_for_status()
             data = r.json()
         msg = data.get("message", {})
