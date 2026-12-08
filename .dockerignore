@@ -1,0 +1,26 @@
+# Never send local credentials or developer data into an image build.
+**/.env
+**/.env.*
+!.env.example
+
+# Python environments and runtime files
+**/.venv/
+**/venv/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+backend/data/
+backend/uploads/
+backend/backups/
+
+# Frontend dependencies and build output
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+
+# Repository metadata and local editor state
+.git/
+.vscode/
+.idea/

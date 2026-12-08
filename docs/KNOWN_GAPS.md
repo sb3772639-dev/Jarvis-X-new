@@ -12,7 +12,7 @@
 
 ---
 
-## 1. 🟡 Scheduled workflows ab chalte hain — event triggers abhi nahi
+## 1. 🟡 Scheduled aur kuch event workflows chalte hain
 
 **Kya hai:** Backend ke saath ek **workflow scheduler** chalta hai
 (`app/core/scheduler.py`). `trigger_type = schedule` wali workflows apne aap
@@ -21,34 +21,31 @@ chalti hain — `{"daily_at": "09:00"}` (din mein ek baar) ya
 hota hai, `run_count`/`last_run_at` update hota hai, aur **emergency stop**
 sab rok deta hai. Workflows page se **Run now** se abhi bhi chala sakte hain.
 
-**Kya nahi hai:** `trigger_type = event` (data change par chalna) abhi bhi
-**implement nahi** — sirf `manual` aur `schedule` chalte hain.
+**Event triggers:** Ab CRM lead create/update aur task create/status-change
+par matching active event workflow bhi chalti hai. Workflow form mein event
+chunein; supported event ke baghair workflow save nahi hoti. Run creator ke
+role, tenant scope, agent guards, approvals aur emergency stop ke saath hota
+hai.
 
-**Asar:** Daily/interval automation kaam karta hai. Event-based automation
-("jab bhi naya lead aaye kaam shuru karo") planned hai, running nahi.
+**Abhi ki had:** Sirf ye chaar events wired hain. Event workflows in-process
+background task mein chalti hain; process restart/crash par queued event kho
+sakta hai. Durable queue, retry aur duplicate-event idempotency abhi nahi.
 
-**Kaise theek karein:** Mutation hooks (lead/task create) mein
-`event` workflows ka scan — `scheduler.py` ka `tick()` hi dobara call karna
-hai, sirf trigger-filters badalne hain.
+**Aage:** Event outbox/queue, retries, idempotency aur baqi company events
+ke liye hooks add karne hain.
 
 ---
 
-## 2. 🟡 Rate limiting sirf in-process hai (Redis nahi)
+## 2. 🟢 Rate limiting Redis use karta hai; local dev fallback hai
 
 **Kya hai:** Sliding-window rate limiter (`app/core/ratelimit.py`) — auth
-endpoints par stricter budget, baaki API par normal. Tests mein iska kaam
-verify kiya gaya hai.
+endpoints par stricter budget, baaki API par normal. `REDIS_URL` set ho to
+atomic Redis sorted-set window use hoti hai, jo workers/containers mein shared
+hai. Redis unavailable ho to development mein local fallback hai.
 
-**Kya nahi hai:** Buckets **sirf usi process ke andar** hain. `redis` package
-`requirements.txt` mein hai aur config mein `redis_url` maujood hai, lekin
-**Redis adapter implement nahi kiya**.
-
-**Asar:** Single-process dev mein theek. **`--workers 2+` ya multiple
-containers** par har apna counter rakhega → limit dobara se lag sakti hai
-(dosa nahi, sirf kam strict).
-
-**Kaise theek karein:** `ratelimit.py` mein Redis-backed bucket (INCR + EXPIRE
-ya sorted-set sliding window), `REDIS_URL` set hone par auto-switch.
+**Production:** Shared limiter unavailable ho to API 503 deta hai (fail
+closed); production deploy se pehle Redis reachable hona chahiye. Redis
+security ke liye password/TLS ke saath configure karein.
 
 ---
 
@@ -182,33 +179,35 @@ Har do hisse alag-alag test hue hain, jor nahi.
 
 ---
 
-## 10. 🟡 Redis optional hai — aur abhi bilkul unused
+## 10. 🟡 Redis limiter ke liye use hota hai; queue/cache abhi nahi
 
 **Kya hai:** `redis` requirements mein, config mein `redis_url`.
 
-**Kya nahi hai:** Koi bhi code Redis ko **actually use nahi karta** (na cache,
-na queue, na rate-limit). Session store SQLite/DB mein hai.
+**Kya nahi hai:** Redis ab shared rate-limit ke liye use hota hai. Job queue
+aur cache abhi implement nahi; background event workflows request ke andar
+chalti hain. Session store SQL database mein hai.
 
 **Asar:** Sab kuch chalta hai, lekin **multi-instance scale** par shared state
 nahi hogi (rate-limit aur session ke liye).
 
 ---
 
-## 11. 🟡 Production database PostgreSQL par migrate nahi kiya
+## 11. 🟡 Alembic baseline hai; PostgreSQL deployment abhi verify nahi
 
-**Kya hai:** SQLAlchemy models portable hain. `DATABASE_URL` badalne se
-PostgreSQL lag jata hai. `infra/` mein Dockerfile bhi Postgres ke liye
-taayar hain.
+**Kya hai:** Alembic async environment aur current models ka initial schema
+revision ab maujood hai. Development SQLite par `create_all` chalta hai;
+production startup ab database ko khud se badalne ke bajaye migration head
+require karta hai.
 
-**Kya nahi hai:** **Aaj tak kabhi Postgres par run hi nahi kiya gaya** — sirf
-SQLite (`data/jarvis_dev.db`) par development + tests. Migrations tool
-(Alembic) **setup nahi**.
+**Abhi ki had:** Is workspace mein PostgreSQL par migration apply nahi hui.
+Existing production database ko migrate karne se pehle backup aur schema
+matching check zaroori hai; sirf tab `alembic stamp head` karein jab schema
+initial revision se pehle se match karti ho.
 
-**Asar:** Schema changes ke liye abhi `create_all` hai — production data par
-schema evolution risky hai.
-
-**Kaise theek karein:** Alembic init → `alembic revision --autogenerate` →
-`alembic upgrade head`. Phir CI mein migration check.
+**Commands** (backend directory se): `alembic upgrade head` nayi database par;
+schema change ke liye `alembic revision --autogenerate -m "change summary"`
+aur generated revision ko review karein. PostgreSQL, backups aur RLS abhi
+production-grade verify nahi hue.
 
 ---
 
@@ -297,8 +296,8 @@ message likho"*.
 
 | # | Cheez | Status |
 |---|---|---|
-| 1 | Scheduled workflows auto-run | 🟡 Schedule works; event triggers not built |
-| 2 | Redis-backed rate limiting | 🟡 In-process only |
+| 1 | Scheduled workflows auto-run | 🟡 Schedule + 4 CRM/task events; queue/retries pending |
+| 2 | Redis-backed rate limiting | 🟢 Shared sliding window; dev fallback |
 | 3 | UI translation (English/Urdu/Roman Urdu) | 🟡 Chat only |
 | 4 | Real payments (Stripe/JazzCash/Easypaisa) | ⚪ Needs credentials |
 | 5 | Real outbound email | ⚪ Needs SMTP |
@@ -306,15 +305,33 @@ message likho"*.
 | 7 | Docker images build | 🔴 Docker not installed |
 | 8 | CI pipeline execution | 🟡 Committed; GitHub remote/Actions pending |
 | 9 | Desktop agent pairing E2E | 🟡 Halves tested separately |
-| 10 | Redis usage (cache/queue) | 🟡 Package only |
-| 11 | PostgreSQL + Alembic migrations | 🟡 SQLite only, no Alembic |
+| 10 | Redis usage (cache/queue) | 🟡 Limiter uses Redis; cache/queue pending |
+| 11 | PostgreSQL + Alembic migrations | 🟡 Alembic baseline; PostgreSQL apply/RLS pending |
 | 12 | Full RTL layout | 🟡 Text works, layout LTR |
 | 13 | Load/performance testing | 🔴 Not done |
 | 14 | Mobile app / desktop GUI | 🔴 Not built |
 | 15 | Always-on voice listener ("Hey Jarvis") | 🟡 Self-test 6/6; STT needs internet, no Roman Urdu |
 | 16 | LinkedIn job auto-fetch + auto-apply | 🟡 Draft works from pasted text; no free LinkedIn API |
+| 17 | Remote MCP tool servers | 🟡 HTTPS Streamable HTTP, per-server tool allowlist and approval per call; stdio/OAuth/prompts/resources pending |
 
 **Sab se zaroori 3 cheezein** (agar aage badhana ho):
 1. **Bada Ollama model** (`ollama pull qwen2.5:3b`) → AI jawab behtar ho jayega (#6).
 2. **SMTP set** → invites/emails asli mein jayenge (#5).
 3. **Stripe credentials** → payments live ho jayenge (#4).
+
+---
+
+## 17. 🟡 Remote MCP tools — controlled support
+
+**Kya hai:** Integrations page se public HTTPS Streamable HTTP server register
+kar sakte hain, probe karke uske tools dekh sakte hain, specific tools allow
+kar sakte hain, phir server activate/pause ya remove kar sakte hain. Bearer
+token encrypted store hota hai. Agent ko sirf active server ke allowlisted
+tools dikhte hain; har external call pehle approval queue mein jati hai.
+Endpoint public IP par resolve hona chahiye; redirects follow nahi hote.
+
+**Abhi ki had:** Local `stdio` servers, MCP OAuth, prompts/resources,
+automatic catalog refresh aur multiple continuation turns mein MCP tool
+results ko model ke saath jorna abhi nahi bana. MCP server ka returned data
+untrusted input mana jata hai. Is integration se laptop ya system ko blanket
+control nahi milta.

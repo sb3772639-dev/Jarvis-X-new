@@ -7,7 +7,7 @@
 
 ## 1. Design Principles
 
-1. **Multi-tenant isolation by design** — every row carries `organization_id`; service layer enforces scope on read/write; PostgreSQL Row-Level Security enabled in production.
+1. **Multi-tenant isolation by design** — business rows carry `organization_id`; API/service queries scope by the authenticated tenant. PostgreSQL Row-Level Security is **not implemented yet**.
 2. **Local-first AI** — Ollama is the default inference engine. Cloud providers (OpenAI-compatible, Anthropic, etc.) are optional adapters behind one `AIProvider` interface. No paid key required for core features.
 3. **Human-in-the-loop safety** — destructive/external actions (email send, file delete, payment, settings change, computer control) pass through an **Approval Gate** with explicit user consent, audit trail, and emergency stop.
 4. **Modular monolith → services** — one FastAPI process with hard module boundaries (`app/modules/*`), so it runs on an 8 GB laptop but can be split into services later.
@@ -42,11 +42,12 @@
 │  ├── integrations/ OAuth connectors, webhooks, MCP server            │
 │  └── security/     audit log, threat scan, prompt-injection guard    │
 ├──────────────────────────────────────────────────────────────────────┤
-│  BACKGROUND: job queue (dev: in-proc worker / prod: Redis+ARQ)       │
+│  BACKGROUND: in-process schedule/event workflow runner               │
 ├──────────────────────────────────────────────────────────────────────┤
-│  DATA:  PostgreSQL (prod) | SQLite (local dev)  ·  Redis (optional)  │
+│  DATA:  PostgreSQL (planned, not verified) | SQLite (local dev)       │
+│         Redis (shared rate limiting; local fallback in dev)           │
 │         Encrypted credential store (Fernet, key from env)            │
-│         Object storage: local disk (dev) / S3-compatible (prod)      │
+│         Object storage: local disk (S3-compatible backend pending)   │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -63,11 +64,11 @@
 | Auth | JWT (access+refresh) + TOTP MFA (pyotp) + httpOnly cookies | |
 | Validation | Pydantic v2 | |
 | DB (dev) | SQLite (WAL) | zero-config, file-based |
-| DB (prod) | PostgreSQL 16+ | `DATABASE_URL` switch; RLS scripts in `infra/` |
-| Jobs | dev: asyncio worker loop; prod: ARQ + Redis | |
+| DB (prod) | PostgreSQL 16+ | Alembic baseline exists; PostgreSQL/RLS not verified |
+| Jobs | In-process asyncio scheduler | Schedule + four event triggers; durable queue pending |
 | AI | Ollama (local) + OpenAI-compatible cloud adapters | |
 | Voice | Web Speech API (browser STT/TTS) + optional local Whisper | |
-| Desktop agent | Python + pyautogui/win32 (permission-gated) | |
+| Desktop agent | Python Windows CLI (approval + local-policy gated) | |
 | Tests | pytest (backend) + Vitest (frontend) | |
 | Packaging | Docker Compose (server deploy), zip distribution (desktop) | |
 
@@ -86,7 +87,7 @@ User ──< membership >── Organization (tenant)
 - **Membership roles:** `owner` > `admin` > `manager` > `employee` > `viewer`
 - **Permission checks:** decorator `require_permission("crm.deal.edit")` resolves role → permission matrix (`app/modules/identity/permissions.py`).
 - **Isolation enforcement:** repositories take `org_id` as first argument; API layer derives it from the JWT — never from request body. Cross-tenant access returns 404 (not 403) to avoid existence leaks.
-- **Production:** Alembic creates RLS policies: `CREATE POLICY org_isolation ON ... USING (organization_id = current_setting('app.org_id'))`.
+- **Database query isolation:** application queries apply tenant filters. Database-enforced PostgreSQL RLS policies are not present yet; do not treat the architecture as production-hardened until they are implemented and verified.
 
 ---
 
@@ -189,7 +190,7 @@ Support · Document · Computer-Control · Security-Monitoring
 │   └── tests/               pytest suites
 ├── frontend/                Next.js marketing + dashboard
 ├── desktop/                 Windows local agent (computer control)
-├── infra/                   docker-compose, nginx, postgres RLS scripts
+├── infra/                   Dockerfiles + Docker Compose (not yet verified)
 └── scripts/                 setup, hardware detection, backups
 ```
 

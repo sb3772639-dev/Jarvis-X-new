@@ -48,6 +48,7 @@ export default function WorkflowsPage() {
     schedule_mode: "daily", // daily | interval
     daily_at: "09:00",
     interval_minutes: "60",
+    event_name: "crm.lead.created",
     steps: "[]",
   });
   const [showForm, setShowForm] = useState(false);
@@ -123,12 +124,14 @@ export default function WorkflowsPage() {
         }
         trigger_config = { interval_minutes: mins };
       }
+    } else if (form.trigger_type === "event") {
+      trigger_config = { event: form.event_name };
     }
 
     // Only auto-activate when the user asked for a schedule AND ticked the
     // box — manual workflows stay paused by default.
     const activate =
-      form.trigger_type === "schedule" && form.activate;
+      ["schedule", "event"].includes(form.trigger_type) && form.activate;
 
     try {
       const res = await api<{ id: string; is_active: boolean }>("/work/workflows", {
@@ -144,7 +147,7 @@ export default function WorkflowsPage() {
       });
       setForm({
         name: "", description: "", mode: "simple", task: "", agent: "",
-        activate: true, trigger_type: "manual",
+        activate: true, trigger_type: "manual", event_name: "crm.lead.created",
         schedule_mode: "daily", daily_at: "09:00", interval_minutes: "60",
         steps: "[]",
       });
@@ -359,6 +362,33 @@ export default function WorkflowsPage() {
               </>
             )}
 
+            {form.trigger_type === "event" && (
+              <>
+                <Select
+                  label="Run when this event happens"
+                  value={form.event_name}
+                  onChange={(e) => setForm({ ...form, event_name: e.target.value })}
+                >
+                  <option value="crm.lead.created">A new CRM lead is created</option>
+                  <option value="crm.lead.updated">A CRM lead is updated</option>
+                  <option value="work.task.created">A new task is created</option>
+                  <option value="work.task.status_changed">A task status changes</option>
+                </Select>
+                <label className="flex items-center gap-2 text-sm text-jx-muted">
+                  <input
+                    type="checkbox"
+                    checked={form.activate}
+                    onChange={(e) => setForm({ ...form, activate: e.target.checked })}
+                    className="h-4 w-4"
+                  />
+                  Is event par automatic run enable karein
+                </label>
+                <p className="text-xs text-jx-muted">
+                  Har matching change par workflow chalega. Sensitive actions phir bhi approval maangengi.
+                </p>
+              </>
+            )}
+
             {form.mode === "advanced" && (
               <Textarea
                 label="Definition (JSON)"
@@ -409,6 +439,9 @@ export default function WorkflowsPage() {
                             ? `every ${w.trigger_config.interval_minutes} min`
                             : "schedule (not configured)"}
                       </>
+                    )}
+                    {w.trigger_type === "event" && (
+                      <> · on {String(w.trigger_config?.event ?? "event (not configured)")}</>
                     )}
                   </div>
                 </div>

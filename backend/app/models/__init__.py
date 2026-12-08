@@ -16,6 +16,7 @@ from app.models.billing import (  # noqa: F401
 )
 from app.models.crm import Customer, Deal, Lead  # noqa: F401
 from app.models.documents import Document, MeetingNote  # noqa: F401
+from app.models.email import OutboxMessage  # noqa: F401
 from app.models.finance import Invoice, Quotation  # noqa: F401
 from app.models.hr import Attendance, Candidate, Employee, LeaveRequest  # noqa: F401
 from app.models.identity import (  # noqa: F401
@@ -28,6 +29,7 @@ from app.models.identity import (  # noqa: F401
 from app.models.integrations import (  # noqa: F401
     IntegrationConnection,
     McpTool,
+    McpServer,
     WebhookEndpoint,
 )
 from app.models.inventory import Product, StockMovement  # noqa: F401
@@ -46,8 +48,8 @@ __all__ = [
     "Employee", "Attendance", "LeaveRequest", "Candidate",
     "Invoice", "Quotation",
     "Product", "StockMovement",
-    "Document", "MeetingNote",
+    "Document", "MeetingNote", "OutboxMessage",
     "Conversation", "Message", "MemoryEntry", "AgentRun",
     "Plan", "Subscription", "UsageRecord", "License", "SupportTicket", "TicketReply",
-    "IntegrationConnection", "WebhookEndpoint", "McpTool",
+    "IntegrationConnection", "WebhookEndpoint", "McpTool", "McpServer",
 ]

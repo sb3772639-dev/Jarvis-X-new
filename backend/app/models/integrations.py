@@ -63,11 +63,35 @@ class McpTool(Base):
     organization_id: Mapped[str] = mapped_column(UUID, index=True)
     name: Mapped[str] = mapped_column(String(100))
     transport: Mapped[str] = mapped_column(String(20), default="http")
-    # stdio | http
+    # http (remote Streamable HTTP); local stdio is not implemented yet.
     endpoint: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     command: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     allowed_tools: Mapped[list] = mapped_column(JSON, default=list)
     is_active: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class McpServer(Base):
+    """Remote MCP connection with discovered catalog and encrypted auth."""
+
+    __tablename__ = "mcp_servers"
+
+    id: Mapped[str] = mapped_column(UUID, primary_key=True)
+    organization_id: Mapped[str] = mapped_column(UUID, index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    endpoint: Mapped[str] = mapped_column(String(2048))
+    auth_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    discovered_tools: Mapped[list] = mapped_column(JSON, default=list)
+    allowed_tools: Mapped[list] = mapped_column(JSON, default=list)
+    connection_status: Mapped[str] = mapped_column(String(20), default="not_checked")
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

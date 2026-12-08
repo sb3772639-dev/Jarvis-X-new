@@ -1,6 +1,6 @@
 # JARVIS X Enterprise — backend image (FastAPI + Uvicorn)
 # Build:  docker build -f infra/Dockerfile.backend -t jarvisx-backend .
-# Run:    docker run -p 8000:8000 -e SECRET_KEY=... jarvisx-backend
+# Production: provide PostgreSQL, Redis, HTTPS URLs and secrets; migrate the DB first.
 FROM python:3.12-slim AS base
 
 # Non-root by default — the app never needs root inside the container.
@@ -25,13 +25,9 @@ RUN pip install --prefix=/install --no-deps -e ./backend || \
     cp -r /app/backend/app /install/lib/python3.12/site-packages/app
 
 ENV PATH="/install/bin:${PATH}" \
-    PYTHONPATH="/install/lib/python3.12/site-packages" \
-    DATABASE_URL="sqlite:////data/jarvis.db" \
-    ENVIRONMENT="production"
+    PYTHONPATH="/app/backend:/install/lib/python3.12/site-packages" \
+    APP_ENV="production"
 
-# Persistent volume for SQLite (dev/small deployments). For PostgreSQL set
-# DATABASE_URL and skip the volume.
-VOLUME ["/data"]
 EXPOSE 8000
 
 USER jarvis

@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 
@@ -123,6 +123,7 @@ async def create_lead(
     body: LeadIn,
     ctx: Annotated[CurrentUser, Depends(require_permission("crm.lead.manage"))],
     db: DbSession,
+    background_tasks: BackgroundTasks,
 ) -> dict:
     lead = Lead(
         id=str(uuid.uuid4()), organization_id=ctx.org_id,
@@ -137,6 +138,9 @@ async def create_lead(
         detail={"name": lead.name},
     )
     await db.commit()
+    from app.core.scheduler import run_event_workflows
+
+    background_tasks.add_task(run_event_workflows, ctx.org_id, "crm.lead.created")
     return {"id": lead.id, "created": True}
 
 
@@ -146,6 +150,7 @@ async def update_lead(
     body: LeadUpdateIn,
     ctx: Annotated[CurrentUser, Depends(require_permission("crm.lead.manage"))],
     db: DbSession,
+    background_tasks: BackgroundTasks,
 ) -> dict:
     lead = await db.scalar(
         select(Lead).where(Lead.id == lead_id, Lead.organization_id == ctx.org_id)
@@ -160,6 +165,10 @@ async def update_lead(
         actor_user_id=ctx.user_id, entity="lead", entity_id=lead_id, detail=data,
     )
     await db.commit()
+    if data:
+        from app.core.scheduler import run_event_workflows
+
+        background_tasks.add_task(run_event_workflows, ctx.org_id, "crm.lead.updated")
     return {"updated": True}
 
 

@@ -1,9 +1,10 @@
-"""Workflow scheduler — makes `schedule` triggers actually run.
+"""Workflow runner for scheduled and data-change triggers.
 
 This is the piece that lets JARVIS X do daily work on its own: a workflow
-created with trigger_type="schedule" is picked up here and executed through
-the normal agent orchestrator (same guards, approvals, audit and emergency
-stop as a manual run).
+created with trigger_type="schedule" is picked up by the scheduler loop;
+matching `event` workflows are run by `run_event_workflows` after a supported
+business change. Both use the normal agent orchestrator (same guards,
+approvals, audit and emergency stop as a manual run).
 
 Schedule format (Workflow.trigger_config JSON):
 
@@ -35,6 +36,12 @@ logger = logging.getLogger("jarvis.scheduler")
 
 # Workflows currently executing in this process (prevents overlap).
 _in_flight: set[str] = set()
+SUPPORTED_EVENTS = frozenset({
+    "crm.lead.created",
+    "crm.lead.updated",
+    "work.task.created",
+    "work.task.status_changed",
+})
 
 
 def _parse_hhmm(value: str) -> tuple[int, int] | None:
@@ -277,6 +284,46 @@ async def tick(now: datetime | None = None) -> int:
             finally:
                 _in_flight.discard(wf.id)
 
+    return started
+
+
+async def run_event_workflows(organization_id: str, event_name: str) -> int:
+    """Run active event workflows matching an exact event name.
+
+    Call only after the business record's transaction has committed. Event
+    payloads are deliberately not interpolated into prompts; workflow goals
+    remain administrator-authored and pass through the normal agent guards.
+    """
+    from app.core.database import SessionLocal
+    from app.models.work import Workflow
+
+    started = 0
+    async with SessionLocal() as db:
+        rows = (await db.scalars(select(Workflow).where(
+            Workflow.organization_id == organization_id,
+            Workflow.is_active.is_(True),
+            Workflow.trigger_type == "event",
+        ))).all()
+        for workflow in rows:
+            if started >= 10:
+                break
+            if workflow.id in _in_flight:
+                continue
+            try:
+                config = json.loads(workflow.trigger_config or "{}")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(config, dict) or config.get("event") != event_name:
+                continue
+            _in_flight.add(workflow.id)
+            started += 1
+            try:
+                await run_workflow(db, workflow)
+            except Exception:  # noqa: BLE001 — one workflow cannot break a write API
+                logger.exception("event workflow %s crashed for %s", workflow.name, event_name)
+                await db.rollback()
+            finally:
+                _in_flight.discard(workflow.id)
     return started
 
 

@@ -18,7 +18,10 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-PROVIDER_TIMEOUT = 60.0
+# 120s, not 60s: on CPU a cold qwen2.5:3b load + long specialist prompt
+# took >60s and tripped the timeout (observed 2026-12-08, chat took 62s
+# and silently fell back to offline mode).
+PROVIDER_TIMEOUT = 120.0
 CONNECT_TIMEOUT = 4.0
 
 
@@ -127,7 +130,22 @@ class OllamaProvider(BaseProvider):
             "model": chosen,
             "messages": messages,
             "stream": False,
-            "options": {"temperature": temperature, "num_predict": max_tokens},
+            # Keep the model resident for 30 minutes. Ollama's default is
+            # 5 minutes; on CPU reloading qwen2.5:3b (1.9 GB) costs ~15-20s
+            # on the next request, which showed up as a slow first reply.
+            "keep_alive": "30m",
+            "options": {
+                "temperature": temperature,
+                "num_predict": max_tokens,
+                # Long specialist prompts overflow Ollama's default 2048
+                # context, and small models degenerate into repetition loops
+                # without a repeat penalty — both were observed live.
+                "num_ctx": 4096,
+                "repeat_penalty": 1.15,
+                "repeat_last_n": 64,
+                "top_p": 0.9,
+                "top_k": 40,
+            },
         }
         if tools:
             payload["tools"] = tools
@@ -148,7 +166,10 @@ class OllamaProvider(BaseProvider):
             model=payload["model"],
             tokens_in=data.get("prompt_eval_count", 0),
             tokens_out=data.get("eval_count", 0),
-            meta={"done_reason": data.get("done_reason")},
+            meta={
+                "done_reason": data.get("done_reason"),
+                "tool_calls": msg.get("tool_calls", []),
+            },
         )
 
 
@@ -204,6 +225,7 @@ class OpenAICompatProvider(BaseProvider):
             model=payload["model"],
             tokens_in=usage.get("prompt_tokens", 0),
             tokens_out=usage.get("completion_tokens", 0),
+            meta={"tool_calls": choice.get("message", {}).get("tool_calls", [])},
         )
 
 

@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     app_base_url: str = "http://localhost:3000"
     api_base_url: str = "http://localhost:8000"
+    trusted_hosts: str = "localhost,127.0.0.1"
     secret_key: str = "dev-only-insecure-secret-change-me"
     jwt_secret_key: str = "dev-only-jwt-secret-change-me"
     jwt_access_ttl_min: int = 15

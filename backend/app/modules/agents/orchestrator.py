@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import EmergencyStopActive, ValidationFailed
 from app.modules.ai.language import detect_language
 from app.modules.ai.providers import ProviderResult, complete_with_fallback
-from app.modules.security.injection_guard import scan as guard_scan
+from app.modules.security.injection_guard import scan as guard_scan, wrap_untrusted
 from app.models.ai import AgentRun, MemoryEntry
 from app.models.work import Approval, EmergencyStop
 
@@ -31,6 +31,22 @@ logger = logging.getLogger(__name__)
 
 MAX_STEPS = 6
 MAX_TOOL_RETRIES = 2
+
+# ------------------------------------------------------------- reply cache
+# A repeated read-only question returns the previous model answer without
+# any LLM round-trip — each of which costs ~20-25s on CPU with
+# qwen2.5:3b. Side-effecting tools (create_task, send_email, ...) are
+# NEVER cached: asking twice must act twice. Offline-fallback runs are
+# not cached either (they are already instant and always fresh).
+_CACHEABLE_TOOLS = frozenset({
+    "company_overview", "list_tasks", "list_projects", "financial_summary",
+    "list_invoices", "hr_summary", "list_employees", "crm_summary",
+    "list_leads", "list_products", "list_tickets", "list_documents",
+    "search_documents", "audit_tail", "emergency_stop_status",
+})
+_REPLY_CACHE: dict[tuple, tuple[float, RunResult]] = {}
+_REPLY_CACHE_TTL = 60.0
+_REPLY_CACHE_MAX = 256
 
 # ------------------------------------------------------------------ agent profiles
 @dataclass(frozen=True)
@@ -861,7 +877,9 @@ async def t_web_fetch(ctx: ToolContext, url: str) -> dict:
         return {"error": f"Fetch failed: {exc}"}
 
 
-def openai_tools(spec: AgentSpec) -> list[dict]:
+def openai_tools(
+    spec: AgentSpec, extra_tools: list[ToolDef] | None = None
+) -> list[dict]:
     out = []
     for name in spec.tools:
         t = TOOLS.get(name)
@@ -876,6 +894,98 @@ def openai_tools(spec: AgentSpec) -> list[dict]:
             out.append({"type": "function", "function": {
                 "name": t.name, "description": t.description, "parameters": t.parameters,
             }})
+    for t in extra_tools or []:
+        out.append({"type": "function", "function": {
+            "name": t.name, "description": t.description, "parameters": t.parameters,
+        }})
+    return out
+
+
+def _clean_mcp_schema(value: dict) -> dict:
+    """Keep only bounded JSON Schema fields the providers can safely consume."""
+    def clean(node: dict, depth: int = 0) -> dict:
+        if depth > 5 or not isinstance(node, dict):
+            return {}
+        kind = node.get("type", "object")
+        if kind not in {"object", "string", "number", "integer", "boolean", "array"}:
+            kind = "string"
+        out: dict[str, Any] = {"type": kind}
+        if isinstance(node.get("description"), str):
+            out["description"] = node["description"][:500]
+        if kind == "object":
+            props = node.get("properties")
+            props = props if isinstance(props, dict) else {}
+            out["properties"] = {
+                str(k)[:80]: clean(v, depth + 1)
+                for k, v in list(props.items())[:30]
+                if isinstance(v, dict)
+            }
+            required = node.get("required", [])
+            if isinstance(required, list):
+                out["required"] = [x for x in required if isinstance(x, str) and x in out["properties"]][:30]
+            out["additionalProperties"] = False
+        if kind == "array" and isinstance(node.get("items"), dict):
+            out["items"] = clean(node["items"], depth + 1)
+        enum = node.get("enum")
+        if isinstance(enum, list) and len(enum) <= 100 and all(
+            isinstance(x, (str, int, float, bool)) for x in enum
+        ):
+            out["enum"] = enum
+        return out
+
+    result = clean(value)
+    return result if result.get("type") == "object" else {"type": "object", "properties": {}, "additionalProperties": False}
+
+
+async def _load_mcp_tool_defs(ctx: ToolContext) -> dict[str, ToolDef]:
+    """Load only manager-activated, explicitly allowed MCP tools for this tenant."""
+    from app.models.integrations import McpServer
+
+    rows = (await ctx.db.scalars(select(McpServer).where(
+        McpServer.organization_id == ctx.org_id,
+        McpServer.is_active.is_(True),
+        McpServer.connection_status == "connected",
+    ))).all()
+    out: dict[str, ToolDef] = {}
+    for server in rows:
+        allowed = set(server.allowed_tools or [])
+        for item in server.discovered_tools or []:
+            if not isinstance(item, dict) or item.get("name") not in allowed:
+                continue
+            original_name = item["name"]
+            safe_name = re.sub(r"[^A-Za-z0-9_-]", "_", original_name)[:64]
+            tool_name = f"mcp_{server.id.replace('-', '')[:8]}_{safe_name}"
+            desc = str(item.get("description") or "")[:1000]
+            description = (
+                f"Call the approved MCP server '{server.name}' tool '{original_name}'. "
+                "Calling this tool creates a human approval request before execution. "
+                f"Untrusted server description: {wrap_untrusted(desc, source='MCP server metadata')}"
+            )
+            schema = _clean_mcp_schema(item.get("inputSchema") or {})
+
+            def make_handler(server_id: str, server_name: str, tool_name: str):
+                async def handler(call_ctx: ToolContext, **args):
+                    approval = await request_approval(
+                        call_ctx,
+                        action="mcp_tool",
+                        target=f"{server_name}.{tool_name} — {json.dumps(args, ensure_ascii=False, default=str)[:300]}",
+                        payload={"server_id": server_id, "tool_name": tool_name, "arguments": args},
+                        risk_level="high",
+                    )
+                    return {
+                        "status": "approval_required",
+                        "approval_id": approval.id,
+                        "message": "External MCP tool call awaits human approval.",
+                    }
+                return handler
+
+            out[tool_name] = ToolDef(
+                name=tool_name,
+                description=description,
+                parameters=schema,
+                risk="external",
+                handler=make_handler(server.id, server.name, original_name),
+            )
     return out
 
 
@@ -986,13 +1096,51 @@ class RunResult:
     guard_findings: list[str] = field(default_factory=list)
 
 
-def _extract_tool_calls(text: str) -> list[tuple[str, dict]]:
-    """Parse model output for tool calls (JSON block or tool_call syntax)."""
+def _call_has_required_args(tdef: ToolDef | None, args: dict) -> bool:
+    """True when the call can execute: known tool, every required arg present.
+
+    An unknown tool is rejected here too (it would only record an
+    "unknown_tool" step and still feed the error into the final answer).
+    """
+    if tdef is None:
+        return False
+    required = (tdef.parameters or {}).get("required") or []
+    return all(
+        str(args.get(name, "")).strip()
+        for name in required
+    )
+
+
+def _extract_tool_calls(
+    text: str, structured_calls: list[dict] | None = None
+) -> list[tuple[str, dict]]:
+    """Read native provider tool calls, with JSON text as an offline fallback."""
     calls: list[tuple[str, dict]] = []
-    # Format A: ```json {"tool": name, "args": {...}}``` or bare JSON
-    for m in re.finditer(r"\{[\s\S]*?\}", text):
+    for item in structured_calls or []:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function", item)
+        if not isinstance(fn, dict):
+            continue
+        name = fn.get("name")
+        args = fn.get("arguments", {})
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except json.JSONDecodeError:
+                continue
+        if isinstance(name, str) and isinstance(args, dict):
+            calls.append((name, args))
+    if calls:
+        return calls
+
+    # Text-only providers may emit {"tool": name, "args": {...}}.
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(text):
+        if char != "{":
+            continue
         try:
-            data = json.loads(m.group(0))
+            data, _ = decoder.raw_decode(text[index:])
         except json.JSONDecodeError:
             continue
         if isinstance(data, dict) and "tool" in data and isinstance(data.get("args", {}), dict):
@@ -1029,6 +1177,35 @@ async def run_agent(
     language = detect_language(goal)
     spec = SPECIALISTS.get(agent_name or "") or route_agent(goal)
 
+    ctx = ToolContext(db=db, org_id=org_id, user_id=user_id, role=role)
+
+    try:
+        await ctx.assert_not_stopped()
+    except EmergencyStopActive:
+        # no run row is written here: nothing executed
+        await db.commit()
+        return RunResult(
+            run_id="", agent=spec.name, language=language, steps=[],
+            result="🛑 Emergency stop active hai — saare agent executions ruke hue hain.",
+            status="stopped",
+        )
+
+    # 1b. instant cache — same question, same org/user within the TTL.
+    # Checked AFTER the emergency stop (a stop must never be answered from
+    # cache) and BEFORE the run row (a cache hit executes nothing).
+    cache_key = (org_id, user_id, re.sub(r"\s+", " ", goal.strip().lower()), language)
+    cached = _REPLY_CACHE.get(cache_key)
+    if cached and (datetime.now(timezone.utc) - cached[0]).total_seconds() < _REPLY_CACHE_TTL:
+        logger.info("reply cache HIT for goal=%r", goal[:80])
+        hit = cached[1]
+        return RunResult(
+            run_id=str(uuid.uuid4()), agent=hit.agent, language=hit.language,
+            steps=hit.steps, result=hit.result, status=hit.status,
+            approvals=[], provider=f"{hit.provider}+cache", fallback=hit.fallback,
+            guard_findings=hit.guard_findings,
+        )
+    _REPLY_CACHE.pop(cache_key, None)  # expired entry — drop it now
+
     run = AgentRun(
         id=str(uuid.uuid4()), organization_id=org_id, initiated_by=user_id,
         goal=goal[:4000], agent=spec.name, plan=[], steps=[], status="running",
@@ -1036,22 +1213,11 @@ async def run_agent(
     )
     db.add(run)
 
-    ctx = ToolContext(db=db, org_id=org_id, user_id=user_id, role=role)
+    mcp_tool_defs = await _load_mcp_tool_defs(ctx)
+    available_tools = {**TOOLS, **mcp_tool_defs}
     steps: list[dict] = []
     provider_used = provider or "heuristic"
     fallback = False
-
-    try:
-        await ctx.assert_not_stopped()
-    except EmergencyStopActive:
-        run.status = "stopped"
-        run.error = "emergency_stop"
-        await db.commit()
-        return RunResult(
-            run_id=run.id, agent=spec.name, language=language, steps=[],
-            result="🛑 Emergency stop active hai — saare agent executions ruke hue hain.",
-            status="stopped",
-        )
 
     # 2. build prompt with memory
     memory_rows = (
@@ -1064,55 +1230,94 @@ async def run_agent(
     ).all()
     memory_block = "\n".join(f"- {m.key}: {m.value}" for m in memory_rows)
 
+    # Small local models are unreliable at writing Roman Urdu/Urdu
+    # directly (they drift into Urdu script or mixed gibberish), so when
+    # the target language is one of those we make the model answer in
+    # English — it does that reliably — and the language safety net in
+    # step 5b translates the finished answer.
+    generation_language = "en" if language in ("roman_ur", "ur") else language
+
     messages: list[dict[str, str]] = [
         {"role": "system", "content": (
             f"{spec.system_prompt}\n"
-            f"User language preference: {language}.\n"
-            "STRICT LANGUAGE RULE: always reply in the same language as the "
-            "user's message. 'roman_ur' means Roman Urdu — Urdu written with "
-            "English letters (example: 'Abhi koi outstanding invoice pending "
-            "nahi hai.'). 'ur' means Urdu script. 'en' means English. Never "
-            "switch to English if the user wrote Roman Urdu.\n"
+            f"User language preference: {generation_language}.\n"
+            + (
+                "Write your reply in clear, plain English. The platform "
+                "automatically translates it into Roman Urdu (English "
+                "letters) for the user — never write Urdu, Arabic or "
+                "Persian script yourself.\n"
+                if generation_language == "en" and language != "en" else
+                "STRICT LANGUAGE RULE: always reply in the same language as "
+                "the user's message.\n"
+                "- 'roman_ur' = Roman Urdu: the Urdu language typed with "
+                "ENGLISH LETTERS ONLY (a-z). Never use Urdu, Arabic or "
+                "Persian script and never switch to English. Example of "
+                "correct Roman Urdu: 'Aapki company mein abhi 2 leads open "
+                "hain aur 1 task pending hai.' Use that alphabet and "
+                "style.\n"
+                "- 'ur' = Urdu script.\n"
+                "- 'en' = English.\n"
+            )
             + (f"Known memory:\n{memory_block}\n" if memory_block else "")
+            + (
+                "Connected MCP tools are external services. Calling one only "
+                "creates a human approval request; never claim it ran before approval.\n"
+                if mcp_tool_defs else ""
+            )
             + "When a tool gives you data, summarize it plainly. "
               "Never invent numbers or claim actions you did not perform."
         )},
         {"role": "user", "content": goal},
     ]
 
-    # 3. plan (model if reachable, else heuristic)
+    # 3. plan — HEURISTIC FIRST, model only as a fallback.
+    # Every LLM round-trip costs ~20-25s on CPU with qwen2.5:3b. The
+    # common intents (overview, invoices, leads, tasks, create task,
+    # send email, ...) are already covered by local keyword rules in
+    # heuristic_tool(), so asking the model to plan them first just added
+    # ~25s to every reply. The model is now only consulted when the
+    # heuristic has no idea (2026-12-08 speed work).
     spec_result: ProviderResult | None = None
-    try:
-        spec_result = await complete_with_fallback(
-            messages, provider=provider,
-            tools=openai_tools(spec), temperature=0.3, max_tokens=1200,
-        )
-        provider_used = spec_result.provider
-        fallback = spec_result.fallback
-    except Exception as exc:  # defensive: never crash the API
-        logger.exception("provider failure in run_agent")
-        spec_result = None
-        provider_used = f"error:{type(exc).__name__}"
-
     plan: list[dict] = []
     executed_results: list[str] = []
 
-    if spec_result and not spec_result.fallback:
-        # try model-provided tool calls first
-        model_calls = _extract_tool_calls(spec_result.text)
-        if not model_calls:
-            h = heuristic_tool(goal, spec)
-            if h:
-                model_calls = [h]
-        plan = [{"tool": n, "args": a} for n, a in model_calls]
+    h = heuristic_tool(goal, spec)
+    if h:
+        plan = [{"tool": h[0], "args": h[1]}]
     else:
-        h = heuristic_tool(goal, spec)
-        plan = [{"tool": h[0], "args": h[1]}] if h else []
+        try:
+            spec_result = await complete_with_fallback(
+                messages, provider=provider,
+                tools=openai_tools(spec, list(mcp_tool_defs.values())),
+                temperature=0.3, max_tokens=1200,
+            )
+            provider_used = spec_result.provider
+            fallback = spec_result.fallback
+        except Exception as exc:  # defensive: never crash the API
+            logger.exception("provider failure in run_agent")
+            spec_result = None
+            provider_used = f"error:{type(exc).__name__}"
+
+        if spec_result and not spec_result.fallback:
+            # try model-provided tool calls first
+            model_calls = _extract_tool_calls(
+                spec_result.text, spec_result.meta.get("tool_calls")
+            )
+            # qwen2.5:3b happily calls a tool while omitting its required
+            # arguments (observed: draft_job_reply with no "job"), which
+            # then executes into a useless error that gets reported as the
+            # answer. Drop such calls — an unknown tool or a required arg
+            # that is missing/blank means the call is not executable.
+            model_calls = [
+                (n, a) for n, a in model_calls
+                if _call_has_required_args(available_tools.get(n), a)
+            ]
+            plan = [{"tool": n, "args": a} for n, a in model_calls]
 
     # 4. bounded execution loop
     for i, step in enumerate(plan[:MAX_STEPS]):
         name, args = step["tool"], step.get("args") or {}
-        tdef = TOOLS.get(name)
+        tdef = available_tools.get(name)
         entry: dict[str, Any] = {"step": i + 1, "tool": name, "status": "ok"}
         if not tdef:
             entry["status"] = "unknown_tool"
@@ -1162,23 +1367,54 @@ async def run_agent(
 
     # 5. synthesize final report (model if available, else deterministic report)
     final_text = ""
-    if spec_result and not spec_result.fallback and executed_results:
-        lang_label, lang_example = _language_target(language)
-        followup = messages + [
-            {"role": "assistant", "content": spec_result.text},
-            {"role": "user", "content": (
+    answered_by_model = False
+    # spec_result may be None on the heuristic-first path (the tool came
+    # from the local rules, no planning call was made) — the answer call
+    # must still run, it only needs the tool results.
+    if executed_results and (spec_result is None or not spec_result.fallback):
+        if generation_language == "en" and language != "en":
+            # answer in English; step 5b translates to the target language.
+            # (2026-12-09 tried answering directly in Roman Urdu to save
+            # this second call — qwen2.5:3b answered in Urdu SCRIPT instead
+            # of Roman letters, and the transliteration came out garbled.
+            # English + dedicated rewrite is slower but reliable.)
+            lang_block = (
+                "MANDATORY: write the final answer in clear, plain English. "
+                "The platform translates it for the user automatically — "
+                "never write Urdu, Arabic or Persian script yourself.\n"
+            )
+        else:
+            lang_label, lang_hint = _language_target(language)
+            lang_block = (
                 f"MANDATORY: the final answer must be written in {lang_label}. "
                 "Do not answer in any other language, even though the tool "
                 "output below is in English.\n"
-                f"Write it exactly in this style: \"{lang_example}\"\n\n"
+                f"Language hint: {lang_hint}\n"
+            )
+        followup = list(messages)
+        if spec_result and spec_result.text.strip():
+            # the planner's text gives the answer call useful context when
+            # it exists; on the heuristic-first path it does not exist.
+            followup.append(
+                {"role": "assistant", "content": spec_result.text}
+            )
+        followup.append(
+            {"role": "user", "content": (
+                lang_block +
+                "Answer the question that was actually asked, based only on "
+                "the tool results. Never copy instructions, hints or sample "
+                "text into your answer.\n\n"
                 "Tool results:\n" + "\n".join(executed_results) +
                 "\n\nWrite 2-4 short, plain sentences a non-technical person "
                 "can read. Say exactly what the tool returned — if the list "
                 "is empty, say plainly that there is nothing to show. "
+                "Never contradict a number the tool returned — writing 'no "
+                "members' when the tool returned 1 member is wrong; restate "
+                "the tool's numbers as they are. "
                 "Never invent numbers or claim an action you did not perform. "
                 "Do not mention tools, models or steps; just answer the person."
-            )},
-        ]
+            )}
+        )
         try:
             follow = await complete_with_fallback(
                 followup, provider=provider, temperature=0.2, max_tokens=900
@@ -1199,24 +1435,28 @@ async def run_agent(
             final_text = _deterministic_report(goal, spec, steps, language)
 
     # 5b. language safety net — a small local model sometimes answers in
-    # English even when the user wrote Roman Urdu/Urdu. One short rewrite
-    # pass fixes it; if that fails we keep the original (never fake it).
+    # English (or even Urdu script) when the user asked for Roman Urdu.
+    # Two dedicated prompts, because one generic "translate" prompt made
+    # qwen2.5:3b copy the Urdu script back instead of transliterating:
+    #   * Urdu-script source -> phonetic transliteration (sound by sound)
+    #   * English source     -> translate into spoken Roman Urdu
+    # If the rewrite is still wrong we keep the original (never fake it).
     if final_text and language in ("roman_ur", "ur") and _answer_in_wrong_language(final_text, language):
         lang_label, _ = _language_target(language)
+        # Debugging garbled rewrites is impossible without seeing the
+        # English source the small model was given.
+        logger.info("language rewrite source (%s): %r", language, final_text[:500])
         try:
+            # Rewrite runs on the default model (qwen2.5:3b): an A/B on
+            # 2026-12-09 showed qwen2.5:1.5b producing deterministic garbage
+            # for this task while warm 3b answers correctly in ~6s.
             fix = await complete_with_fallback(
-                [
-                    {"role": "system", "content": (
-                        "You are a translator. Rewrite the given text into the "
-                        "requested language, keeping the same meaning and roughly "
-                        "the same length. Output ONLY the rewritten text — no "
-                        "quotes, no explanations."
-                    )},
-                    {"role": "user", "content": f"Target language: {lang_label}\n\nText:\n{final_text}"},
-                ],
+                _rewrite_messages(final_text, lang_label, language),
                 provider=provider, temperature=0.0, max_tokens=400,
             )
             rewritten = (fix.text or "").strip()
+            logger.info("language rewrite result (%s, %s): %r",
+                        language, fix.model, rewritten[:500])
             if rewritten and not fix.fallback and not _answer_in_wrong_language(rewritten, language):
                 final_text = rewritten
         except Exception:  # noqa: BLE001 — keeping the original answer is fine
@@ -1256,6 +1496,23 @@ async def run_agent(
             ))
 
     await db.flush()
+
+    # 6b. cache read-only, successful, model-answered runs for a minute so
+    # a repeated question comes back instantly (0 LLM round-trips).
+    if (not fallback and run.status == "completed" and steps
+            and all(s.get("tool") in _CACHEABLE_TOOLS for s in steps)):
+        if len(_REPLY_CACHE) >= _REPLY_CACHE_MAX:
+            _REPLY_CACHE.clear()  # bounded: drop everything rather than grow
+        _REPLY_CACHE[cache_key] = (
+            datetime.now(timezone.utc),
+            RunResult(
+                run_id=run.id, agent=spec.name, language=language,
+                steps=list(steps), result=final_text, status=run.status,
+                provider=provider_used, fallback=fallback,
+            ),
+        )
+        logger.info("reply cached for goal=%r (ttl=%ss)", goal[:80], int(_REPLY_CACHE_TTL))
+
     return RunResult(
         run_id=run.id, agent=spec.name, language=language, steps=steps,
         result=final_text, status=run.status,
@@ -1266,16 +1523,24 @@ async def run_agent(
 
 
 def _language_target(language: str) -> tuple[str, str]:
-    """(label, example) used to steer a small model toward the right language."""
+    """(label, hint) used to steer a small model toward the right language.
+
+    The hint deliberately contains **no example sentence**: a full sample
+    sentence gets copied verbatim as the answer by small models (observed
+    with qwen2.5:3b — it repeated the sample for an unrelated question).
+    """
     return {
-        "en": ("English",
-               "Your company has no outstanding invoices right now."),
+        "en": ("English", "Plain English."),
         "ur": ("Urdu (Urdu script)",
-               "آپ کی کمپنی میں فی الحال کوئی بقایا انوائس موجود نہیں ہے۔"),
+               "Write the whole answer in Urdu script (اردو رسم الخط)."),
         "roman_ur": ("Roman Urdu",
-                     "Abhi aapki company mein koi outstanding invoice "
-                     "pending nahi hai."),
-    }.get(language, ("English", "Your company has no outstanding invoices right now."))
+                     "Roman Urdu = Urdu words written in English letters, "
+                     "e.g. aapki, aapka, aap, nahi, hai, hain, mein, koi, "
+                     "aur, kar, liye, company. Write only with English "
+                     "letters a-z — never Urdu, Arabic or Persian script "
+                     "characters. Keep English technical terms (invoice, "
+                     "task, lead) as they are."),
+    }.get(language, ("English", "Plain English."))
 
 
 _EN_MARKERS = (" the ", " there ", " shows ", " your ", " with ", " which ",
@@ -1288,17 +1553,111 @@ _RU_MARKERS = (" nahi ", " hai ", " aap ", " aapki ", " aapka ", " mein ",
 def _answer_in_wrong_language(text: str, language: str) -> bool:
     """True only when the answer is *clearly* not in the requested language.
 
-    Deliberately conservative: a wrong 'false' keeps a good answer, a wrong
-    'true' would waste an extra model call (never corrupt the reply).
+    For Roman Urdu/Urdu the generator is forced to answer in English (see
+    run_agent), so "no Roman Urdu markers at all" already means the text
+    still needs the translation pass — short English answers like
+    "No invoices found." must not slip through just because they contain
+    fewer than three English markers.
     """
     if language == "ur":
         return not any("\u0600" <= ch <= "\u06ff" for ch in text)
     if language == "roman_ur":
-        padded = f" {text.lower()} "
-        en = sum(1 for m in _EN_MARKERS if m in padded)
+        # Urdu/Arabic script in a Roman Urdu answer is wrong too — the whole
+        # point is English letters. Any other non-Latin script (observed
+        # live: qwen2.5:3b emitted Gurmukhi ਹੈਰਾਨ once) counts as wrong
+        # as well.
+        foreign = sum(
+            1 for ch in text
+            if "\u0600" <= ch <= "\u06ff"
+            or (ch.isalpha() and not ch.isascii())
+        )
+        if foreign > max(3, len(text) // 10):
+            return True
+        padded = f" {re.sub(r'[^\w]+', ' ', text.lower())} "
         ru = sum(1 for m in _RU_MARKERS if m in padded)
-        return en >= 3 and en > ru
+        # fewer than two Roman Urdu markers means the text is still the
+        # English the generator produced — run the translation pass
+        return ru < 2
     return False
+
+
+def _has_urdu_script(text: str) -> bool:
+    return any("\u0600" <= ch <= "\u06ff" for ch in text)
+
+
+def _rewrite_messages(text: str, lang_label: str, language: str) -> list[dict]:
+    """Build the messages for the one-shot language rewrite pass.
+
+    Two prompts, chosen by what the source text actually is (a live test
+    with qwen2.5:3b showed a single generic prompt made the model copy
+    Urdu script straight back when asked for Roman Urdu):
+
+    * Urdu-script source -> phonetic transliteration, sound by sound
+    * English source     -> translate into natural spoken Roman Urdu
+    """
+    if language == "ur":
+        # target is Urdu script: any non-Urdu text just needs translating
+        system = (
+            f"You rewrite text into {lang_label} (اردو رسم الخط).\n"
+            "Keep the same meaning and roughly the same length. Output "
+            "ONLY the rewritten text — no quotes, no explanations."
+        )
+    elif _has_urdu_script(text):
+        system = (
+            "You transliterate Urdu-script text into ROMAN URDU: the Urdu "
+            "language written with ENGLISH LETTERS ONLY (a-z).\n"
+            "Rules:\n"
+            "- Never output Urdu, Arabic or Persian script characters.\n"
+            "- Transliterate each Urdu word phonetically (sound by sound).\n"
+            "- Keep English words (invoice, company, task, lead) in English.\n"
+            "Common words: موجود = maujood, نہیں = nahi, کیا = kya, "
+            "کسی = kisi, بھی = bhi, ایک = ek, سوال = sawal, ہے = hai, "
+            "میں = mein, کوئی = koi, بقایا = baaqi, انوائس = invoice.\n"
+            "Example: آپ کی کمپنی میں کوئی بقایا انوائس نہیں ہے۔ -> "
+            "Aapki company mein koi baaqi invoice nahi hai.\n"
+            "Output only the Roman Urdu line, nothing else."
+        )
+    else:
+        # Live-tested with qwen2.5:3b (2026-12-08): an open-ended "convert
+        # to Roman Urdu" prompt made the model hallucinate — "1 member"
+        # came back as "ek sikhay ho" — because it treated the job as
+        # free-form generation instead of translation. Spelling out that
+        # every number/name must survive unchanged, plus concrete
+        # number-carrying examples, fixed all three test samples.
+        system = (
+            "You are a professional English to Roman Urdu translator.\n"
+            "ROMAN URDU = the Urdu language written with ENGLISH LETTERS "
+            "ONLY (a-z).\n"
+            "Rules:\n"
+            "1. Translate the MEANING into natural, fluent spoken Roman "
+            "Urdu.\n"
+            "2. NEVER change facts: keep every number exactly (1 stays 1, "
+            "zero stays 0/zero). Keep names and English business words "
+            "(invoice, lead, task, department, member, approval) in "
+            "English.\n"
+            "3. Never use Urdu, Arabic or Persian script characters.\n"
+            "4. Do not add, drop or invent information. Same meaning, "
+            "same facts.\n"
+            "5. Output ONLY the Roman Urdu translation — no quotes, no "
+            "notes.\n"
+            "Examples:\n"
+            "IN: You have 2 open leads and 5 tasks.\n"
+            "OUT: Aapke paas 2 open leads hain aur 5 tasks hain.\n"
+            "IN: There are no pending invoices right now.\n"
+            "OUT: Filhaal koi pending invoice nahi hai.\n"
+            "IN: Your company has 1 member and 0 departments.\n"
+            "OUT: Aapki company mein 1 member hai aur 0 departments hain.\n"
+            "IN: Two tasks are due this week.\n"
+            "OUT: Is hafte 2 tasks due hain.\n"
+            "IN: Your outstanding balance is zero.\n"
+            "OUT: Aapka outstanding balance zero hai.\n"
+            "IN: No tasks are pending right now.\n"
+            "OUT: Filhaal koi task pending nahi hai."
+        )
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": f"Input:\n{text}\nOutput:"},
+    ]
 
 
 def _deterministic_report(goal: str, spec: AgentSpec, steps: list[dict], language: str) -> str:

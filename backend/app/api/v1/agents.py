@@ -191,6 +191,38 @@ async def _execute_approved(ctx: CurrentUser, db, approval: Approval) -> str | N
         # The desktop agent picks approved jobs up from this queue.
         return "queued_for_desktop_agent"
 
+    if approval.action == "mcp_tool":
+        from app.core.errors import EmergencyStopActive
+        from app.core.security import decrypt_secret
+        from app.models.integrations import McpServer
+        from app.modules.integrations.mcp_client import call_tool
+
+        stop = await db.get(EmergencyStop, ctx.org_id)
+        if stop and stop.active:
+            raise EmergencyStopActive()
+        server_id = payload.get("server_id")
+        tool_name = payload.get("tool_name")
+        arguments = payload.get("arguments")
+        server = await db.scalar(select(McpServer).where(
+            McpServer.id == server_id,
+            McpServer.organization_id == ctx.org_id,
+        ))
+        if (not server or not server.is_active or server.connection_status != "connected"
+                or tool_name not in (server.allowed_tools or [])
+                or not isinstance(arguments, dict)):
+            raise Conflict("MCP server or tool is no longer enabled.")
+        token = decrypt_secret(server.auth_token_enc) if server.auth_token_enc else None
+        result = await call_tool(server.endpoint, tool_name, arguments, token)
+        payload["execution_result"] = result
+        approval.payload = json.dumps(payload, ensure_ascii=False, default=str)[:30_000]
+        from app.modules.security.injection_guard import wrap_untrusted
+
+        safe_result = wrap_untrusted(
+            json.dumps(result, ensure_ascii=False, default=str)[:1500],
+            source=f"MCP server {server.name}",
+        )
+        return f"MCP tool completed after approval. Untrusted result: {safe_result}"
+
     if approval.action in ("delete_document", "system_change", "financial_transaction"):
         return "approved_gate_cleared"
 
@@ -367,7 +399,7 @@ async def desktop_jobs(request: Request, db: DbSession) -> dict:
     from app.models.work import Approval as Ap
 
     stop = await db.get(EmergencyStop, org_id)
-    rows = (
+    rows = [] if stop and stop.active else (
         await db.scalars(
             select(Ap).where(
                 Ap.organization_id == org_id,
@@ -500,15 +532,25 @@ async def desktop_job_result(
     )
     if not a:
         raise NotFound("Approval")
-    ok = bool(body.result.get("ok"))
+    if a.action != "computer_control" or a.status != "approved":
+        raise Conflict("Only approved computer-control jobs can report a result.")
     payload = json.loads(a.payload) if a.payload else {}
+    if payload.get("execution_result") is not None:
+        raise Conflict("This desktop job already has a reported result.")
+    declined = body.result.get("declined") is True
+    ok = bool(body.result.get("ok")) and not declined
     payload["execution_result"] = body.result
     payload["executed_at"] = datetime.now(timezone.utc).isoformat()
     a.payload = json.dumps(payload)
+    if declined:
+        a.status = "rejected"
+        a.decided_at = datetime.now(timezone.utc)
+        a.reason = str(body.result.get("error") or "Declined by local operator")[:1000]
 
     await record_audit(
         db, organization_id=org_id,
-        action="agent.desktop.executed" if ok else "agent.desktop.failed",
+        action=("agent.desktop.rejected" if declined else
+                "agent.desktop.executed" if ok else "agent.desktop.failed"),
         entity="approval", entity_id=approval_id,
         detail={"action": a.action, "target": a.target,
                 "result": str(body.result)[:500]},

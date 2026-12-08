@@ -21,7 +21,7 @@ from app.core.config import settings
 from app.core.deps import CurrentUser, DbSession, require_permission
 from app.core.errors import NotFound, ValidationFailed
 from app.core.security import decrypt_secret, encrypt_secret
-from app.models.integrations import IntegrationConnection, McpTool, WebhookEndpoint
+from app.models.integrations import IntegrationConnection, McpServer, WebhookEndpoint
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 
@@ -309,57 +309,157 @@ async def delete_webhook(webhook_id: str, ctx: ManageDep, db: DbSession) -> dict
 # ------------------------------------------------------------------ MCP tools
 class McpToolIn(BaseModel):
     name: str = Field(min_length=2, max_length=100)
-    transport: str = Field(default="http", pattern="^(http|stdio)$")
-    endpoint: str | None = None
-    command: str | None = None
+    transport: str = Field(default="http", pattern="^http$")
+    endpoint: HttpUrl
+    bearer_token: str | None = Field(default=None, max_length=4000)
     allowed_tools: list[str] = Field(default_factory=list)
+
+
+class McpAllowIn(BaseModel):
+    tool_names: list[str] = Field(max_length=100)
 
 
 @router.get("/mcp")
 async def list_mcp(ctx: ViewDep, db: DbSession) -> list[dict]:
     rows = (await db.scalars(
-        select(McpTool).where(McpTool.organization_id == ctx.org_id)
+        select(McpServer).where(McpServer.organization_id == ctx.org_id)
     )).all()
     return [
         {"id": m.id, "name": m.name, "transport": m.transport,
-         "endpoint": m.endpoint, "command": m.command,
-         "allowed_tools": m.allowed_tools, "is_active": m.is_active}
+         "endpoint": m.endpoint, "allowed_tools": m.allowed_tools,
+         "is_active": m.is_active, "connection_status": m.connection_status,
+         "last_error": m.last_error, "checked_at": m.checked_at.isoformat() if m.checked_at else None,
+         "has_token": bool(m.auth_token_enc), "discovered_tools": m.discovered_tools}
         for m in rows
     ]
 
 
 @router.post("/mcp", status_code=201)
 async def register_mcp(body: McpToolIn, ctx: ManageDep, db: DbSession) -> dict:
-    if body.transport == "http" and not body.endpoint:
-        raise ValidationFailed("HTTP transport requires an endpoint URL.")
-    if body.transport == "stdio" and not body.command:
-        raise ValidationFailed("stdio transport requires a command.")
-    m = McpTool(
+    endpoint = str(body.endpoint)
+    if not endpoint.startswith("https://"):
+        raise ValidationFailed("Remote MCP servers must use HTTPS.")
+    m = McpServer(
         id=str(uuid.uuid4()), organization_id=ctx.org_id, name=body.name,
-        transport=body.transport, endpoint=body.endpoint, command=body.command,
-        allowed_tools=body.allowed_tools, is_active=False,
+        endpoint=endpoint,
+        allowed_tools=[], discovered_tools=[],
+        auth_token_enc=encrypt_secret(body.bearer_token) if body.bearer_token else None,
+        connection_status="not_checked", is_active=False,
         created_at=datetime.now(timezone.utc),
     )
     db.add(m)
     await record_audit(
         db, organization_id=ctx.org_id, action="mcp.register",
         actor_user_id=ctx.user_id, entity="mcp_tool", entity_id=m.id,
-        detail={"name": body.name, "transport": body.transport},
+        detail={"name": body.name, "transport": "http"},
     )
     await db.commit()
     return {"id": m.id, "created": True, "is_active": False,
-            "note": "Registered inactive — activate after verifying the server."}
+            "note": "Registered inactive. Probe the server, choose allowed tools, then activate."}
+
+
+@router.post("/mcp/{mcp_id}/probe")
+async def probe_mcp(mcp_id: str, ctx: ManageDep, db: DbSession) -> dict:
+    m = await db.scalar(select(McpServer).where(
+        McpServer.id == mcp_id, McpServer.organization_id == ctx.org_id
+    ))
+    if not m:
+        raise NotFound("MCP server")
+    from app.modules.integrations.mcp_client import list_tools
+
+    token = decrypt_secret(m.auth_token_enc) if m.auth_token_enc else None
+    try:
+        raw = await list_tools(m.endpoint or "", token)
+        catalog = []
+        seen = set()
+        for item in raw:
+            name = item.get("name")
+            schema = item.get("inputSchema") or {"type": "object", "properties": {}}
+            if (not isinstance(name, str) or not name or len(name) > 100
+                    or name in seen or not isinstance(schema, dict)
+                    or schema.get("type", "object") != "object"):
+                continue
+            seen.add(name)
+            catalog.append({
+                "name": name,
+                "description": str(item.get("description") or "")[:1000],
+                "inputSchema": schema,
+            })
+        m.discovered_tools = catalog
+        m.connection_status = "connected"
+        m.last_error = None
+        m.checked_at = datetime.now(timezone.utc)
+        await db.commit()
+        return {"status": m.connection_status,
+                "tools": [{"name": t["name"], "description": t["description"]}
+                          for t in catalog]}
+    except Exception as exc:  # noqa: BLE001 — store the real probe state
+        m.connection_status = "error"
+        m.last_error = f"{type(exc).__name__}: {exc}"[:1000]
+        m.checked_at = datetime.now(timezone.utc)
+        await db.commit()
+        return {"status": "error", "tools": [], "error": m.last_error}
+
+
+@router.put("/mcp/{mcp_id}/allowed-tools")
+async def set_mcp_allowed_tools(
+    mcp_id: str, body: McpAllowIn, ctx: ManageDep, db: DbSession
+) -> dict:
+    m = await db.scalar(select(McpServer).where(
+        McpServer.id == mcp_id, McpServer.organization_id == ctx.org_id
+    ))
+    if not m:
+        raise NotFound("MCP server")
+    discovered = {t.get("name") for t in (m.discovered_tools or []) if isinstance(t, dict)}
+    if len(set(body.tool_names)) != len(body.tool_names) or not set(body.tool_names) <= discovered:
+        raise ValidationFailed("Choose unique tools from the server's discovered catalog.")
+    m.allowed_tools = body.tool_names
+    if not body.tool_names:
+        m.is_active = False
+    await record_audit(
+        db, organization_id=ctx.org_id, action="mcp.allowed_tools.update",
+        actor_user_id=ctx.user_id, entity="mcp_tool", entity_id=m.id,
+        detail={"tool_count": len(body.tool_names)},
+    )
+    await db.commit()
+    return {"allowed_tools": m.allowed_tools, "is_active": m.is_active}
 
 
 @router.post("/mcp/{mcp_id}/toggle")
 async def toggle_mcp(mcp_id: str, ctx: ManageDep, db: DbSession) -> dict:
     m = await db.scalar(
-        select(McpTool).where(
-            McpTool.id == mcp_id, McpTool.organization_id == ctx.org_id
+        select(McpServer).where(
+            McpServer.id == mcp_id, McpServer.organization_id == ctx.org_id
         )
     )
     if not m:
         raise NotFound("MCP tool")
-    m.is_active = not m.is_active
+    next_state = not m.is_active
+    if next_state and (m.connection_status != "connected" or not m.allowed_tools):
+        raise ValidationFailed("Probe the server and allow at least one tool before activation.")
+    m.is_active = next_state
+    await record_audit(
+        db, organization_id=ctx.org_id,
+        action="mcp.activate" if m.is_active else "mcp.deactivate",
+        actor_user_id=ctx.user_id, entity="mcp_tool", entity_id=m.id,
+        detail={"name": m.name},
+    )
     await db.commit()
     return {"is_active": m.is_active}
+
+
+@router.delete("/mcp/{mcp_id}")
+async def delete_mcp(mcp_id: str, ctx: ManageDep, db: DbSession) -> dict:
+    m = await db.scalar(select(McpServer).where(
+        McpServer.id == mcp_id, McpServer.organization_id == ctx.org_id
+    ))
+    if not m:
+        raise NotFound("MCP server")
+    await record_audit(
+        db, organization_id=ctx.org_id, action="mcp.delete",
+        actor_user_id=ctx.user_id, entity="mcp_tool", entity_id=m.id,
+        detail={"name": m.name},
+    )
+    await db.delete(m)
+    await db.commit()
+    return {"deleted": True}

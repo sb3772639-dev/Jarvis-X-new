@@ -6,8 +6,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 
 from app.core.audit import record_audit
@@ -66,6 +66,18 @@ class WorkflowIn(BaseModel):
     # the scheduler). The UI only sets this when the user explicitly asks
     # for auto-run at creation time.
     is_active: bool = False
+
+    @model_validator(mode="after")
+    def validate_event_trigger(self):
+        if self.trigger_type == "event":
+            from app.core.scheduler import SUPPORTED_EVENTS
+
+            event = self.trigger_config.get("event")
+            if not isinstance(event, str) or event not in SUPPORTED_EVENTS:
+                raise ValueError(
+                    "Event workflows need a supported trigger_config.event."
+                )
+        return self
 
 
 def _task_dict(t: Task) -> dict:
@@ -224,6 +236,7 @@ async def create_task(
     body: TaskIn,
     ctx: Annotated[CurrentUser, Depends(require_permission("task.create"))],
     db: DbSession,
+    background_tasks: BackgroundTasks,
 ) -> dict:
     if body.project_id:
         proj = await db.scalar(
@@ -253,6 +266,9 @@ async def create_task(
         detail={"title": t.title},
     )
     await db.commit()
+    from app.core.scheduler import run_event_workflows
+
+    background_tasks.add_task(run_event_workflows, ctx.org_id, "work.task.created")
     return {"id": t.id, "created": True, "task": _task_dict(t)}
 
 
@@ -262,6 +278,7 @@ async def update_task(
     body: TaskUpdateIn,
     ctx: Annotated[CurrentUser, Depends(require_permission("task.edit"))],
     db: DbSession,
+    background_tasks: BackgroundTasks,
 ) -> dict:
     t = await db.scalar(
         select(Task).where(Task.id == task_id, Task.organization_id == ctx.org_id)
@@ -292,6 +309,12 @@ async def update_task(
         actor_user_id=ctx.user_id, entity="task", entity_id=task_id, detail=data,
     )
     await db.commit()
+    if t.status != old_status:
+        from app.core.scheduler import run_event_workflows
+
+        background_tasks.add_task(
+            run_event_workflows, ctx.org_id, "work.task.status_changed"
+        )
     return {"updated": True, "task": _task_dict(t)}
 
 

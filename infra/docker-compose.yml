@@ -14,16 +14,15 @@ services:
     ports:
       - "8000:8000"
     environment:
-      ENVIRONMENT: development
+      APP_ENV: development
       # SQLite in the mounted volume; switch to postgres://… for production.
-      DATABASE_URL: sqlite:////data/jarvis.db
+      DATABASE_URL: sqlite+aiosqlite:////data/jarvis.db
       SECRET_KEY: ${SECRET_KEY:-change-me-before-production}
-      # CORS must name the exact frontend origin.
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
       # Ollama runs on the host, reachable through this URL (Linux) — on
       # Windows/macOS use http://host.docker.internal:11434 instead.
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      AI_PROVIDER: ${AI_PROVIDER:-ollama}
+      DEFAULT_AI_PROVIDER: ${DEFAULT_AI_PROVIDER:-ollama}
     volumes:
       - backend-data:/data
     extra_hosts:

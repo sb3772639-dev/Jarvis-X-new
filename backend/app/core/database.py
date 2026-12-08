@@ -1,13 +1,15 @@
 """Async database engine, session management and declarative base.
 
 - Local dev : SQLite (WAL) — zero config, file based.
-- Production: PostgreSQL via DATABASE_URL (Alembic migrations + RLS).
+- Production target: PostgreSQL via DATABASE_URL and Alembic migrations.
+- PostgreSQL RLS is not implemented yet; application queries enforce tenant scope.
 """
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -50,17 +52,36 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def init_db() -> None:
-    """Create tables (dev convenience). Production uses Alembic."""
+    """Create tables in dev; production must already be at the Alembic head."""
     # Import all models so metadata is populated.
     from app import models  # noqa: F401
 
+    if settings.is_prod:
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        alembic_ini = Path(__file__).resolve().parents[2] / "alembic.ini"
+        migration_config = Config(str(alembic_ini))
+        expected_head = ScriptDirectory.from_config(migration_config).get_current_head()
+        try:
+            async with engine.connect() as conn:
+                current = await conn.scalar(text(
+                    "SELECT version_num FROM alembic_version LIMIT 1"
+                ))
+        except Exception as exc:
+            raise RuntimeError(
+                "Database migrations are not installed. Run `alembic upgrade head` "
+                "from the backend directory before starting in production."
+            ) from exc
+        if not expected_head or current != expected_head:
+            raise RuntimeError(
+                f"Database migration revision is {current!r}; expected {expected_head!r}. "
+                "Run `alembic upgrade head` before starting in production."
+            )
+        return
+
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        if not settings.is_sqlite:
-            # Enable UUID generation niceties / RLS for PostgreSQL.
-            from sqlalchemy import text
-
-            await conn.execute(text("SET app.org_id = '0'"))  # session var sanity
 
 
 async def close_db() -> None:

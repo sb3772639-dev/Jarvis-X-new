@@ -54,6 +54,12 @@ Production build:
 cd frontend && npm run build && npm run start
 ```
 
+**Backend production database:** configure PostgreSQL and Redis, then run
+`alembic upgrade head` from `backend/` before starting the API in
+`APP_ENV=production`. Production startup checks the applied Alembic revision;
+it will not silently create or alter tables. PostgreSQL migration/RLS
+deployment still needs verification; see [`docs/KNOWN_GAPS.md`](docs/KNOWN_GAPS.md).
+
 Optional AI (free, local): install [Ollama](https://ollama.com), then `ollama pull llama3.2:3b` (best for 8 GB RAM, no GPU).
 Without Ollama the platform still works using the deterministic offline fallback provider (clearly labeled `OFFLINE MODE`).
 

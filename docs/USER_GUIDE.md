@@ -121,6 +121,12 @@ account lock nahi hota — bas code dobara generate karein.
 - **Pause / Activate / Delete** ek click se.
 - **Run now** — koi bhi workflow abhi foran chalayein (result usi waqt).
 
+**Event workflow:** Trigger mein `event` chunein, phir lead create/update ya
+task create/status-change select kar ke automatic run enable karein. Event
+workflow har matching change par chalegi. Is waqt sirf ye chaar events hain;
+workflow background mein chalti hai. Server restart ke waqt event miss ho sakta
+hai; durable queue abhi nahi hai.
+
 **Daily scheduler kaise set karein (apne aap kaam):**
 1. **+ New workflow** → **Simple — apni zubaan mein** mode chunein.
 2. Likhen **Jarvis ko kya karna hai** — misal `company overview dikhao`.
@@ -333,6 +339,9 @@ Yahan aapki **asli security posture** dikhti hai (real data se):
 - **ask** = har baar server approval + aapki local "Allow?" haan chahiye.
 - **deny** = kabhi nahi chalta — sirf aap `agent.json` ki policy badal kar
   (aur server approval le kar) enable kar sakte hain.
+- `agent.json` mein saved local policy ab waqai apply hoti hai. `allow` sirf
+  local prompt skip karta hai; server approval phir bhi lazmi hai. Local "No"
+  ya `deny` ka faisla server par rejected aur audit-log mein record hota hai.
 - File actions sirf **user folders** (home, OneDrive, Documents) tak mehdood
   hain — `C:\Windows` jaisi jagah par rejected ho jate hain.
 - Har action `LOCALAPPDATA\JarvisX\agent.log` mein audit hota hai.

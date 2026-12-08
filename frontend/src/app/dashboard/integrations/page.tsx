@@ -43,10 +43,14 @@ type Mcp = {
   id: string;
   name: string;
   transport: string;
-  endpoint: string | null;
-  command: string | null;
+  endpoint: string;
   allowed_tools: string[];
   is_active: boolean;
+  connection_status: string;
+  last_error: string | null;
+  checked_at: string | null;
+  has_token: boolean;
+  discovered_tools: { name: string; description: string; inputSchema: Record<string, unknown> }[];
 };
 
 export default function IntegrationsPage() {
@@ -60,6 +64,7 @@ export default function IntegrationsPage() {
   const [note, setNote] = useState("");
   const [whForm, setWhForm] = useState({ name: "", url: "", events: "task.created" });
   const [whSecret, setWhSecret] = useState("");
+  const [mcpForm, setMcpForm] = useState({ name: "", endpoint: "", bearer_token: "" });
 
   const load = useCallback(async () => {
     try {
@@ -143,6 +148,60 @@ export default function IntegrationsPage() {
       setWebhooks((w) => w.filter((x) => x.id !== id));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Delete failed");
+    }
+  }
+
+  async function registerMcp(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      await api("/integrations/mcp", { method: "POST", json: mcpForm });
+      setMcpForm({ name: "", endpoint: "", bearer_token: "" });
+      setNote("MCP server registered inactive. Probe it and allow tools before activation.");
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "MCP registration failed");
+    }
+  }
+
+  async function probeMcp(id: string) {
+    try {
+      const result = await api<{ status: string; error?: string }>(`/integrations/mcp/${id}/probe`, { method: "POST" });
+      setNote(result.status === "connected" ? "MCP server probed. Review its tools before allowing them." : result.error ?? "Probe failed.");
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "MCP probe failed");
+    }
+  }
+
+  async function allowMcpTool(server: Mcp, toolName: string, enabled: boolean) {
+    const tool_names = enabled
+      ? [...new Set([...server.allowed_tools, toolName])]
+      : server.allowed_tools.filter((name) => name !== toolName);
+    try {
+      await api(`/integrations/mcp/${server.id}/allowed-tools`, { method: "PUT", json: { tool_names } });
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not update allowed tools");
+    }
+  }
+
+  async function toggleMcp(server: Mcp) {
+    try {
+      await api(`/integrations/mcp/${server.id}/toggle`, { method: "POST" });
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not change MCP status");
+    }
+  }
+
+  async function deleteMcp(server: Mcp) {
+    if (!confirm(`Delete MCP server “${server.name}”?`)) return;
+    try {
+      await api(`/integrations/mcp/${server.id}`, { method: "DELETE" });
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not delete MCP server");
     }
   }
 
@@ -323,6 +382,17 @@ export default function IntegrationsPage() {
         <h2 className="mb-3 text-sm font-bold uppercase tracking-wider text-jx-muted">
           MCP tool servers
         </h2>
+        {canManage && (
+          <Card className="mb-4">
+            <form onSubmit={registerMcp} className="grid gap-3 md:grid-cols-2">
+              <Input label="Server name" required value={mcpForm.name} onChange={(e) => setMcpForm({ ...mcpForm, name: e.target.value })} placeholder="My tools" />
+              <Input label="Streamable HTTP endpoint (HTTPS)" type="url" required value={mcpForm.endpoint} onChange={(e) => setMcpForm({ ...mcpForm, endpoint: e.target.value })} placeholder="https://tools.example.com/mcp" />
+              <Input label="Bearer token (optional)" type="password" value={mcpForm.bearer_token} onChange={(e) => setMcpForm({ ...mcpForm, bearer_token: e.target.value })} placeholder="Stored encrypted" />
+              <div className="flex items-end"><Button type="submit">Register inactive server</Button></div>
+              <p className="text-xs text-jx-muted md:col-span-2">Only HTTPS servers are accepted. Probe first, choose specific tools, then activate. Each tool call still needs approval.</p>
+            </form>
+          </Card>
+        )}
         {mcps.length === 0 ? (
           <EmptyState
             title="No MCP servers registered"
@@ -331,14 +401,13 @@ export default function IntegrationsPage() {
         ) : (
           <div className="space-y-2">
             {mcps.map((m) => (
-              <Card key={m.id} className="!p-3.5 flex items-center justify-between gap-3">
-                <div>
-                  <div className="font-medium text-white">{m.name}</div>
-                  <div className="text-xs text-jx-muted">
-                    {m.transport} · {m.endpoint ?? m.command}
-                  </div>
+              <Card key={m.id} className="!p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0"><div className="font-medium text-white">{m.name}</div><div className="break-all text-xs text-jx-muted">{m.endpoint}</div><div className="mt-1 text-xs text-jx-muted">Connection: {m.connection_status}{m.checked_at ? ` · checked ${fmtDateTime(m.checked_at)}` : ""}{m.has_token ? " · token stored" : ""}</div></div>
+                  <div className="flex items-center gap-3"><Badge status={m.is_active ? "active" : "disabled"} />{canManage && <><button onClick={() => void probeMcp(m.id)} className="text-xs text-cyan-300">Probe</button><button onClick={() => void toggleMcp(m)} className="text-xs text-cyan-300">{m.is_active ? "Pause" : "Activate"}</button><button onClick={() => void deleteMcp(m)} className="text-xs text-red-400">Delete</button></>}</div>
                 </div>
-                <Badge status={m.is_active ? "active" : "disabled"} />
+                {m.last_error && <p className="mt-2 text-xs text-red-300">{m.last_error}</p>}
+                {m.discovered_tools.length > 0 && <div className="mt-3 border-t border-white/10 pt-3"><div className="mb-2 text-xs font-semibold text-jx-muted">Choose tools Jarvis may request (approval required per call)</div><div className="grid gap-2 sm:grid-cols-2">{m.discovered_tools.map((tool) => <label key={tool.name} className="flex gap-2 rounded border border-white/10 p-2 text-xs"><input type="checkbox" disabled={!canManage || m.connection_status !== "connected"} checked={m.allowed_tools.includes(tool.name)} onChange={(e) => void allowMcpTool(m, tool.name, e.target.checked)} /><span><strong className="text-white">{tool.name}</strong><span className="block text-jx-muted">{tool.description || "No description"}</span></span></label>)}</div></div>}
               </Card>
             ))}
           </div>

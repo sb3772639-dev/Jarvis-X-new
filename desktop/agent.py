@@ -608,23 +608,27 @@ ACTIONS = {
 
 
 # ------------------------------------------------------------------ approval flow
-def local_policy_verdict(action: str) -> str:
-    """allow | ask | deny — local operator policy on top of server approvals."""
-    return DEFAULT_POLICY.get(action, "ask")
+def local_policy_verdict(action: str, cfg: AgentConfig | None = None) -> str:
+    """Return the local policy; unknown actions and invalid values fail closed."""
+    policy = cfg.policy if cfg is not None else DEFAULT_POLICY
+    verdict = policy.get(action, "deny")
+    return verdict if verdict in {"allow", "ask", "deny"} else "deny"
 
 
-def execute(action: str, target: str, approval_id: str | None) -> dict:
+def execute(action: str, target: str, approval_id: str | None,
+            cfg: AgentConfig | None = None) -> dict:
     started = datetime.now(timezone.utc).isoformat()
     if action not in ACTIONS:
         return {"ok": False, "error": f"unknown action '{action}'"}
-    verdict = local_policy_verdict(action)
+    verdict = local_policy_verdict(action, cfg)
     if verdict == "deny":
         # Local deny is final — even a server approval cannot override it.
         return {
             "ok": False,
             "error": f"action '{action}' is denied by local policy",
         }
-    if not approval_id and verdict in ("ask", "deny"):
+    # Even locally pre-approved actions must have a matching server approval.
+    if not approval_id:
         return {
             "ok": False,
             "error": f"action '{action}' requires an approval_id from the server",
@@ -723,24 +727,40 @@ def _poll_once(cfg: AgentConfig) -> None:
         return
     for job in jobs.get("jobs", []):
         action = job.get("action", "")
-        policy = local_policy_verdict(action)
+        policy = local_policy_verdict(action, cfg)
         if policy == "deny":
             logger.info("locally denied: %s", action)
+            result = {"ok": False, "declined": True,
+                      "error": "action denied by local policy"}
+            _report_job_result(cfg, job, result)
             continue
         if policy == "ask":
             print(f"\n⚠️  Approval required: {action} → {job.get('target')}")
             answer = input("Allow? [y/N] ").strip().lower()
             if answer not in ("y", "yes"):
+                _report_job_result(cfg, job, {
+                    "ok": False, "declined": True,
+                    "error": "declined by local operator",
+                })
                 continue
-        result = execute(action, job.get("target", ""), job.get("approval_id"))
+        result = execute(action, job.get("target", ""),
+                         job.get("approval_id"), cfg)
         logger.info("executed %s -> %s", action, result)
-        try:
-            _post_json(
-                f"{cfg.server_url}/api/v1/agents/desktop-jobs/{job['approval_id']}/result",
-                {"result": result}, cfg.token,
-            )
-        except Exception as exc:
-            logger.warning("could not report result: %s", exc)
+        _report_job_result(cfg, job, result)
+
+
+def _report_job_result(cfg: AgentConfig, job: dict, result: dict) -> None:
+    approval_id = job.get("approval_id")
+    if not approval_id:
+        logger.warning("job had no approval id; result was not reported")
+        return
+    try:
+        _post_json(
+            f"{cfg.server_url}/api/v1/agents/desktop-jobs/{approval_id}/result",
+            {"result": result}, cfg.token,
+        )
+    except Exception as exc:
+        logger.warning("could not report result for approval %s: %s", approval_id, exc)
 
 
 def self_test() -> int:
