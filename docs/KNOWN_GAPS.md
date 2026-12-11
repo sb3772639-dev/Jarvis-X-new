@@ -101,32 +101,31 @@ na gaya ho. Invite link screen par dikh jata hai — use khud share karein.
 
 ---
 
-## 6. 🟢 Ollama chal raha hai — par model chhota hai (1.5B)
+## 6. 🟢 Ollama chal raha hai — model `qwen2.5:3b` pulled
 
 **Kya hai:** Ollama **installed aur running** hai (`v0.40.21`), model
-**`qwen2.5:1.5b` (986 MB) pulled** hai. Health `ai.ollama: true` dikhata hai,
+**`qwen2.5:3b` (1.9 GB) pulled** hai. Health `ai.ollama: true` dikhata hai,
 aur chat ab **asli LLM** se jawab deta hai (`provider: "ollama"`,
 `offline_fallback: false`). Provider ab **auto model discovery** karta hai:
-agar configured model (`qwen2.5:3b`) mojood na ho to jo bhi installed hai wahi
+agar configured model mojood na ho to jo bhi installed hai wahi
 use ho jata hai — 404 par offline fallback nahi girta.
 
 **Kya nahi hai:**
-- Model **1.5B ka hai**, isliye jawab **LLM-quality par chhota** hai (3B/7B
-  jitna achha nahi). Bada model abhi tak download nahi hua.
-- **`qwen2.5:3b` (1.9 GB) do baar download** hui — dono dafa network ne
-  **EOF** de diya (87% par ruk kar). Internet unstable hai.
-- Pehla jawab **~20 second** leta hai (model RAM mein load hota hai); uske
-  baad CPU par **5–15 sec**. GPU nahi hai (Intel HD 520), isliye yeh
-  expected hai.
+- **Internet unstable hai:** model pull do dafa beech mein toota (87% par
+  EOF), aur 09-12-2026 ko models folder khaali mila — phir se pull karna
+  pada. Pull **45 KB/s se 1.8 MB/s** ke beech fluctuate karti rahi; ek dafa
+  R2 Cloudflare DNS lookup fail hua (resume ke saath baad mein complete hua).
+- **GPU nahi hai** (Intel HD 520), isliye model RAM/CPU par chalta hai —
+  pehla jawab ~15-25 second (load), uske baad CPU par 5-15 sec.
 
 **Aage kaise behtar karein (aap ya koi bhi):**
-1. `ollama pull qwen2.5:3b` — resume support hai, toorna par dobara chalayen.
+1. Model re-download hone par: `ollama pull qwen2.5:3b` (resume support hai).
 2. Ya `ollama pull qwen2.5:0.5b` (297 MB, tez) agar speed zyada chahiye.
 3. Model change karne ke liye `backend/.env` mein `OLLAMA_MODEL=...` likhen
    aur backend restart karen.
 
-**Note:** Abhi `qwen2.5:1.5b` hi installed hai — baaki models sirf
-`ollama list` mein dikhenge jab tak aap pull na karein.
+**Note:** Models `ollama list` mein dikhenge; agar `NO MODELS` dikhe to upar
+wala pull command chalayen.
 
 ---
 
@@ -301,7 +300,7 @@ message likho"*.
 | 3 | UI translation (English/Urdu/Roman Urdu) | 🟡 Chat only |
 | 4 | Real payments (Stripe/JazzCash/Easypaisa) | ⚪ Needs credentials |
 | 5 | Real outbound email | ⚪ Needs SMTP |
-| 6 | LLM-quality AI (Ollama model) | 🟢 Ollama live — `qwen2.5:1.5b` pulled; bigger model pull interrupted (EOF) |
+| 6 | LLM-quality AI (Ollama model) | 🟢 `qwen2.5:3b` pulled (re-pull after models folder wiped); unstable network noted |
 | 7 | Docker images build | 🔴 Docker not installed |
 | 8 | CI pipeline execution | 🟡 Committed; GitHub remote/Actions pending |
 | 9 | Desktop agent pairing E2E | 🟡 Halves tested separately |
@@ -313,6 +312,7 @@ message likho"*.
 | 15 | Always-on voice listener ("Hey Jarvis") | 🟡 Self-test 6/6; STT needs internet, no Roman Urdu |
 | 16 | LinkedIn job auto-fetch + auto-apply | 🟡 Draft works from pasted text; no free LinkedIn API |
 | 17 | Remote MCP tool servers | 🟡 HTTPS Streamable HTTP, per-server tool allowlist and approval per call; stdio/OAuth/prompts/resources pending |
+| 18 | Video Automation → YouTube | 🟡 Full local pipeline (script→TTS→slides→MP4+SRT) tested; YouTube upload needs Google OAuth creds |
 
 **Sab se zaroori 3 cheezein** (agar aage badhana ho):
 1. **Bada Ollama model** (`ollama pull qwen2.5:3b`) → AI jawab behtar ho jayega (#6).
@@ -335,3 +335,30 @@ automatic catalog refresh aur multiple continuation turns mein MCP tool
 results ko model ke saath jorna abhi nahi bana. MCP server ka returned data
 untrusted input mana jata hai. Is integration se laptop ya system ko blanket
 control nahi milta.
+
+---
+
+## 18. 🟡 Video Automation — YouTube upload ke liye OAuth chahiye
+
+**Kya hai:** Poora local pipeline bana hai aur test hua hai — topic → LLM
+script (title/description/hashtags/5 scenes) → edge-tts voiceover (word
+timings) → Pillow 1080p slides → ffmpeg render → **MP4 + SRT + metadata.txt**
+burned captions ke saath. Roman Urdu/Urdu/English options. Dashboard page
+(`Video Automation`) live progress, preview aur downloads ke saath.
+Permissions: `video.create` (employee+), `video.upload` (manager+).
+
+**Kya nahi hai:**
+- **YouTube upload live test nahi hua** — `GOOGLE_CLIENT_ID` /
+  `GOOGLE_CLIENT_SECRET` `.env` mein set nahi hain (user ko OAuth client
+  banana hai). Step-by-step guide: `docs/VIDEO_AUTOMATION.md`.
+- **Video jobs background task mein chalti hain** — process restart ho jaye to
+  `queued`/`running` job stuck reh sakti hai (retry logic nahi).
+- Ek saath **multiple videos render** karne par CPU contention hogi — abhi
+  queue/concurrency limit nahi.
+- **Copyright-free music / B-roll / images** nahi — sirf gradient slides.
+- Scheduled/auto video generation (daily ek video) nahi — sirf manual trigger.
+
+**Kaise chalayein:** Guide `docs/VIDEO_AUTOMATION.md` mein hai — Google Cloud
+console se OAuth client banayein, redirect URI
+`http://localhost:8000/api/v1/video/youtube/callback`, `.env` mein keys,
+phir dashboard se **Connect YouTube**.

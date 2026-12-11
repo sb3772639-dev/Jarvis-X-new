@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     ms_client_secret: str = ""
     slack_client_id: str = ""
     slack_client_secret: str = ""
+    # YouTube upload (uses the same Google OAuth client as above)
+    youtube_redirect_uri: str = "http://localhost:8000/api/v1/video/youtube/callback"
 
     # ----- Desktop agent -----
     desktop_agent_token: str = ""

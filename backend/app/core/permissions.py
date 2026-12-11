@@ -53,6 +53,9 @@ PERMISSIONS: dict[str, str] = {
     "ai.chat": "Use AI assistant",
     "ai.agents.manage": "Configure AI agents",
     "computer.use": "Authorize desktop computer control",
+    # video automation
+    "video.create": "Generate AI videos",
+    "video.upload": "Upload videos to YouTube",
     # billing
     "billing.view": "View subscription & usage",
     "billing.manage": "Manage plan, payments, licenses",
@@ -87,6 +90,7 @@ _MANAGER_PLUS = {
     "computer.use",
     "billing.manage",
     "integration.manage",
+    "video.upload",
     "security.manage",
     "member.invite",
     "member.edit",
@@ -107,6 +111,7 @@ _EMPLOYEE_PLUS = {
     "doc.view",
     "doc.manage",
     "ai.chat",
+    "video.create",
     "report.view",
     "org.view",
     "member.view",

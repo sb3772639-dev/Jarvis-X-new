@@ -16,6 +16,7 @@ from app.api.v1 import (
     orgs,
     security,
     tasks,
+    video,
 )
 
 api_router = APIRouter()
@@ -33,3 +34,4 @@ api_router.include_router(agents.router)
 api_router.include_router(billing.router)
 api_router.include_router(integrations.router)
 api_router.include_router(security.router)
+api_router.include_router(video.router)
