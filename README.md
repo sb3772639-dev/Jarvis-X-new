@@ -44,8 +44,27 @@ npm run dev                    # http://localhost:3000
 Run tests:
 
 ```powershell
-cd backend && pytest           # backend suite (62 tests)
+cd backend && pytest           # backend suite (124 tests)
 cd desktop && python agent.py --self-test
+```
+
+---
+
+## Jarvis mode — laptop kholo, sab pehle se ON
+
+```powershell
+# Ek dafa setup (Startup + Desktop shortcut banata hai)
+powershell -ExecutionPolicy Bypass -File infra\install_startup.ps1
+```
+
+Uske baar har Windows login par **khud start** hota hai: Ollama + backend +
+frontend + **awaz mein greeting** ("Assalam o Alaikum Sir! Jarvis online…") +
+**"Hey Jarvis" voice listener** + dashboard browser mein khula. Briefing card
+par aaj ke tasks/leads/approvals. Poora guide: [`docs/AUTO_START.md`](docs/AUTO_START.md).
+
+```powershell
+# Manual one-click start (ya Desktop shortcut "Jarvis X")
+powershell -ExecutionPolicy Bypass -File infra\start_jarvis.ps1
 ```
 
 Production build:

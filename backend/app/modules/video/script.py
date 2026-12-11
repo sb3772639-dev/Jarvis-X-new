@@ -116,6 +116,9 @@ async def generate_script(topic: str, language: str, provider: str | None = None
     )}]
     result = await complete_with_fallback(
         messages, provider=provider, temperature=0.6, max_tokens=1600,
+        # CPU inference runs at ~4.4 tok/s here, so 1600 tokens legitimately
+        # takes ~6 minutes — the default 120s chat budget cut it off mid-run.
+        timeout=600.0,
     )
     if result.fallback or not (result.text or "").strip():
         raise ValueError(f"no script from provider ({result.provider})")

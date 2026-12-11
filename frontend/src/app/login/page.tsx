@@ -60,9 +60,7 @@ function LoginForm() {
     <div className="flex min-h-screen items-center justify-center px-4">
       <div className="w-full max-w-md">
         <Link href="/" className="mb-6 flex items-center justify-center gap-2.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-500 font-black text-black">
-            JX
-          </span>
+          <img src="/jarvis.svg" alt="Jarvis X" className="h-12 w-12" />
           <span className="text-lg font-extrabold tracking-wide text-white">
             JARVIS X <span className="text-jx-muted">Enterprise</span>
           </span>

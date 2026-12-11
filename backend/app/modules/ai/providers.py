@@ -48,6 +48,7 @@ class BaseProvider:
         tools: list[dict] | None = None,
         temperature: float = 0.4,
         max_tokens: int = 2048,
+        timeout: float | None = None,
     ) -> ProviderResult:  # pragma: no cover - interface
         raise NotImplementedError
 
@@ -124,6 +125,7 @@ class OllamaProvider(BaseProvider):
         tools: list[dict] | None = None,
         temperature: float = 0.4,
         max_tokens: int = 2048,
+        timeout: float | None = None,
     ) -> ProviderResult:
         chosen = await self.resolve_model(model)
         payload: dict[str, Any] = {
@@ -149,7 +151,12 @@ class OllamaProvider(BaseProvider):
         }
         if tools:
             payload["tools"] = tools
-        async with httpx.AsyncClient(timeout=PROVIDER_TIMEOUT) as client:
+        # Per-call timeout: chat stays at PROVIDER_TIMEOUT (fail fast into the
+        # offline fallback), while long batch jobs (e.g. video script writing)
+        # pass a bigger budget — on this CPU qwen2.5:3b generates only
+        # ~4.4 tok/s, so 1600 tokens legitimately needs ~6 minutes.
+        budget = float(timeout) if timeout else PROVIDER_TIMEOUT
+        async with httpx.AsyncClient(timeout=budget) as client:
             r = await client.post(f"{self.base_url}/api/chat", json=payload)
             if r.status_code in (400, 404) and chosen != (model or self.default_model):
                 # Model vanished between listing and calling — retry once
@@ -199,6 +206,7 @@ class OpenAICompatProvider(BaseProvider):
         tools: list[dict] | None = None,
         temperature: float = 0.4,
         max_tokens: int = 2048,
+        timeout: float | None = None,
     ) -> ProviderResult:
         if not self.api_key:
             raise RuntimeError("Cloud provider not configured (OPENAI_API_KEY empty).")
@@ -211,7 +219,8 @@ class OpenAICompatProvider(BaseProvider):
         if tools:
             payload["tools"] = tools
         headers = {"Authorization": f"Bearer {self.api_key}"}
-        async with httpx.AsyncClient(timeout=PROVIDER_TIMEOUT) as client:
+        budget = float(timeout) if timeout else PROVIDER_TIMEOUT
+        async with httpx.AsyncClient(timeout=budget) as client:
             r = await client.post(
                 f"{self.base_url}/chat/completions", json=payload, headers=headers
             )
@@ -246,6 +255,7 @@ class OfflineFallbackProvider(BaseProvider):
         tools: list[dict] | None = None,
         temperature: float = 0.0,
         max_tokens: int = 1024,
+        timeout: float | None = None,  # unused — local, instant
     ) -> ProviderResult:
         last_user = next(
             (m["content"] for m in reversed(messages) if m.get("role") == "user"), ""

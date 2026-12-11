@@ -347,6 +347,12 @@ burned captions ke saath. Roman Urdu/Urdu/English options. Dashboard page
 (`Video Automation`) live progress, preview aur downloads ke saath.
 Permissions: `video.create` (employee+), `video.upload` (manager+).
 
+**Live E2E test (2026-12-11):** script generation **116s** mein complete
+(5 scenes) — CPU inference ~4.4 tok/s ki wajah se lamba time lagta hai.
+Isi liye video script call par **per-call timeout = 600s** lagaya hai
+(`providers.py` mein `timeout` kwarg); chat ab bhi 120s par fail-fast
+rehti hai.
+
 **Kya nahi hai:**
 - **YouTube upload live test nahi hua** — `GOOGLE_CLIENT_ID` /
   `GOOGLE_CLIENT_SECRET` `.env` mein set nahi hain (user ko OAuth client

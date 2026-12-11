@@ -57,9 +57,7 @@ export default function HomePage() {
       <header className="relative overflow-hidden">
         <nav className="mx-auto flex max-w-6xl items-center justify-between px-5 py-5">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-500 font-black text-black">
-              JX
-            </span>
+            <img src="/jarvis.svg" alt="" className="h-9 w-9" />
             <span className="text-sm font-extrabold tracking-wide text-white">
               JARVIS X <span className="text-jx-muted">Enterprise</span>
             </span>
@@ -234,9 +232,7 @@ export default function HomePage() {
       <footer className="border-t border-jx-line px-5 py-8">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 text-xs text-jx-muted">
           <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-cyan-400 to-indigo-500 text-[10px] font-black text-black">
-              JX
-            </span>
+            <img src="/jarvis.svg" alt="" className="h-7 w-7" />
             JARVIS X Enterprise © <Year />
           </div>
           <div className="flex gap-5">

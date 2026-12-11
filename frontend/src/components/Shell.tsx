@@ -56,9 +56,7 @@ export default function Shell({ children }: { children: ReactNode }) {
   const sidebar = (
     <nav aria-label="Main navigation" className="flex h-full flex-col">
       <div className="flex items-center gap-2.5 px-5 py-5">
-        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-500 font-black text-black">
-          JX
-        </span>
+        <img src="/jarvis.svg" alt="Jarvis X" className="h-9 w-9" />
         <div className="leading-tight">
           <div className="text-sm font-extrabold tracking-wide text-white">
             JARVIS X

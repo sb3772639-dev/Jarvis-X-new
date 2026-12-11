@@ -57,6 +57,14 @@ export default function CommandCenter() {
   const taskTotal = data.tasks.total;
   const doneCount = data.tasks.by_status?.done ?? 0;
   const completion = taskTotal ? Math.round((doneCount / taskTotal) * 100) : 0;
+  const openTasks = taskTotal - doneCount;
+  const hour = new Date().getHours();
+  const salutation =
+    hour < 12
+      ? "Subah Bakhair, Sir! Jarvis aapke liye haazir hai."
+      : hour < 17
+        ? "Good afternoon, Sir! Jarvis haazir hai."
+        : "Shaam Bakhair, Sir! Jarvis haazir hai.";
 
   return (
     <div>
@@ -81,6 +89,30 @@ export default function CommandCenter() {
           </Link>
         </div>
       )}
+
+      {/* Jarvis briefing — subah/afternoon/shaam ka one-line summary */}
+      <Card className="mb-5 overflow-hidden border border-cyan-400/30 bg-gradient-to-r from-cyan-500/10 via-transparent to-indigo-500/10">
+        <div className="flex flex-wrap items-center gap-4">
+          <img src="/jarvis.svg" alt="Jarvis" className="h-16 w-16 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="text-[11px] font-bold uppercase tracking-[0.2em] text-cyan-300">
+              🤖 Jarvis Briefing
+            </div>
+            <p className="mt-1 text-base font-semibold text-white">{salutation}</p>
+            <p className="mt-1 text-sm text-jx-muted">
+              Aaj aapke paas <b className="text-white">{openTasks} open tasks</b>,{" "}
+              <b className="text-white">{data.crm.leads} leads</b> aur{" "}
+              <b className="text-white">{data.approvals.pending} pending approvals</b> hain.
+              {openTasks === 0 && data.approvals.pending === 0
+                ? " Sab kuch under control hai — koi naya kaam bataiye."
+                : " Bolen, main kis se shuru karoon?"}
+            </p>
+          </div>
+          <Link href="/dashboard/chat" className="jx-btn jx-btn-primary shrink-0">
+            🎙️ Bolo Jarvis
+          </Link>
+        </div>
+      </Card>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
