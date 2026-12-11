@@ -18,11 +18,17 @@ function DashboardGuard({ children }: { children: React.ReactNode }) {
     }
   }, [loading, me, router, params]);
 
+  // Auth ready -> normal shell. Warna spinner + children hamesha render
+  // (Next.js instant-navigation validation segment ko drop nahi hone deti),
+  // content hidden rehta hai jab tak authorize na ho jaye.
   if (loading || !me) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
-        <Spinner label="Authorizing" />
-      </div>
+      <>
+        <div className="flex min-h-screen items-center justify-center">
+          <Spinner label="Authorizing" />
+        </div>
+        <div hidden>{children}</div>
+      </>
     );
   }
   return <Shell>{children}</Shell>;
