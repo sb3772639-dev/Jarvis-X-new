@@ -4,10 +4,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { api, tokens } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { ErrorNote, Input, Button, SuccessNote } from "@/components/ui";
 
 export default function RegisterPage() {
   const router = useRouter();
+  const { refreshMe } = useAuth();
   const [org, setOrg] = useState("");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -45,6 +47,9 @@ export default function RegisterPage() {
       );
       tokens.save(data);
       document.cookie = "jx_auth=1; path=/; max-age=604800; samesite=lax";
+      // Me load karo warna dashboard guard `!me` dekh ke wapas /login par
+      // bhej dega — user ko lagta hai sign-in hi fail ho gaya.
+      await refreshMe();
       router.replace("/dashboard");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Registration failed");
