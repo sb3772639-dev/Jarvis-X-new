@@ -56,7 +56,22 @@ _LOCK_HANDLE = None
 WAKE_WORD = "hey_jarvis"
 # A wake hit must also be AUDIBLE: the model occasionally fires 0.9+ on
 # near-silence (fan hum), which then records nothing and loops.
-WAKE_MIN_RMS = 100.0
+# 50 (pehle 100): live capture me user ka asli "hi Jarvis" 91 RMS par
+# 0.35 score ke saath aaya aur gate 100 ne block kar diya tha. Room noise
+# floor 1-30 hai, isliye 50 phir bhi use reject karta hai.
+WAKE_MIN_RMS = 50.0
+# Soft wake: user "hey" ki jagah "hi Jarvis" bolta hai — hey_jarvis model
+# uspar sirf 0.10-0.35 deta hai. Jab audio LOUD ho aur model bhi thoda
+# sure ho, toh 3.5s audio lo aur STT se pucho ke "jarvis" bola ya nahi
+# (live capture me STT ne "hi Jarvis WhatsApp on karo" 3 baar saaf suna).
+# Agar "jarvis" transcript me hai -> wake confirmed, bina model score ke.
+WAKE_SOFT_SCORE = 0.10
+WAKE_SOFT_RMS = 150.0
+SOFT_SECONDS = 3.5
+SOFT_COOLDOWN = 5.0     # background speech par STT ka na pegaalna
+WAKE_TEXT_PATTERNS = ("jarvis",
+                      "\u062c\u0627\u0631\u0648",   # Urdu "jaro..."
+                      "\u062c\u0631\u0648")
 # A healthy mic never returns exact zeros (quiet room still measures
 # RMS 1-5 from ADC noise). Sustained digital silence means the endpoint
 # handle went stale (device change, sleep resume) â€” reopen the stream.
@@ -259,10 +274,15 @@ def _score(scores, key: str) -> float:
 
 
 def wait_for_wake(stream, model, rate: int, threshold: float,
-                  patience: int) -> tuple[bool, float]:
+                  patience: int, language: str = "en-US",
+                  ) -> tuple[bool, float, bytes]:
     """Block until the wake word is heard `patience` times.
 
-    Returns (detected, ambient_noise). The ambient floor is the median
+    Returns (detected, ambient_noise, pre_pcm). ``pre_pcm`` is the audio
+    captured by the soft STT-verified path (empty for a model-only wake):
+    it already contains the wake phrase and usually the command that
+    followed it, so the caller prepends it to record_command's prefix and
+    no audio is ever lost. The ambient floor is the median
     RMS of the last ~48s of scanning â€” measured BEFORE the user starts
     their command, it can never be inflated by the command itself the
     way a post-wake calibration pass does (observed: calibration landed
@@ -288,8 +308,11 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
     zeros = 0
     stall_chunks = max(1, int(MIC_STALL_SECONDS * rate / CHUNK))
     log_every = max(1, int(5 * rate / CHUNK))
+    buf: deque[bytes] = deque(maxlen=max(1, int(2.0 * rate / CHUNK)))
+    soft_until = 0.0
     while True:
         pcm = stream.read(CHUNK, exception_on_overflow=False)
+        buf.append(pcm)
         score = _score(model.predict(_to_16k(pcm, rate)), WAKE_WORD)
         rms = _rms(pcm)
         if rms == 0.0:
@@ -325,7 +348,34 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
             noise = (sorted(noise_floor)[len(noise_floor) // 2]
                      if noise_floor else 0.0)
             logger.info("wake accepted (ambient noise floor %.0f)", noise)
-            return True, noise
+            return True, noise, b""
+        # --- soft wake: model unsure, but the speech is LOUD ----------
+        if (score >= WAKE_SOFT_SCORE and audible >= WAKE_SOFT_RMS
+                and time.time() >= soft_until):
+            soft_until = time.time() + SOFT_COOLDOWN
+            pre = list(buf)
+            extra: list[bytes] = []
+            for _ in range(max(1, int(SOFT_SECONDS * rate / CHUNK))):
+                try:
+                    extra.append(stream.read(CHUNK, exception_on_overflow=False))
+                except Exception:  # noqa: BLE001 — a hiccup must not kill the loop
+                    break
+            audio = b"".join(pre + extra)
+            try:
+                heard, hlang = transcribe(audio, rate, language)
+            except Exception as exc:  # noqa: BLE001 — network down: keep scanning
+                logger.info("soft wake STT unavailable: %s", exc)
+                heard, hlang = "", ""
+            logger.info("soft wake attempt: score %.2f, STT (%s): %r",
+                        score, hlang, heard)
+            low = heard.lower()
+            if any(p in low for p in WAKE_TEXT_PATTERNS):
+                noise = (sorted(noise_floor)[len(noise_floor) // 2]
+                         if noise_floor else 0.0)
+                logger.info("soft wake accepted via STT (ambient noise floor %.0f)",
+                            noise)
+                return True, noise, audio
+            # "jarvis" nahi suna -> background speech, scanning jaari rakho.
 
 
 # ------------------------------------------------------------- speech out
@@ -666,8 +716,8 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
     try:
         while True:
             try:
-                detected, noise = wait_for_wake(stream, model, rate,
-                                                threshold, patience)
+                detected, noise, pre_pcm = wait_for_wake(
+                    stream, model, rate, threshold, patience, language)
                 if not detected:
                     break
                 logger.info("wake word detected")
@@ -680,9 +730,9 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                 ringdown = _drain(stream, 0.5)
                 pcm, speech_s = record_command(
                     stream, rate, noise=noise,
-                    prefix=wake_tail + ringdown,
+                    prefix=pre_pcm + wake_tail + ringdown,
                     max_seconds=max_seconds)
-                if speech_s < 0.8:
+                if speech_s < 0.8 and not pre_pcm:
                     # Echo tail / noise, not a command â€” don't waste a
                     # network round trip where Google hallucinates junk.
                     logger.info("capture too short (%.1fs of speech) â€” skipping STT",
