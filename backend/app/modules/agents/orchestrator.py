@@ -1158,6 +1158,7 @@ async def run_agent(
     agent_name: str | None = None,
     provider: str | None = None,
     locale: str | None = None,
+    voice: bool = False,
 ) -> RunResult:
     # 1. injection guard
     verdict = guard_scan(goal)
@@ -1225,7 +1226,7 @@ async def run_agent(
             select(MemoryEntry)
             .where(MemoryEntry.organization_id == org_id,
                    MemoryEntry.user_id == user_id)
-            .order_by(MemoryEntry.importance.desc()).limit(20)
+            .order_by(MemoryEntry.importance.desc()).limit(5 if voice else 20)
         )
     ).all()
     memory_block = "\n".join(f"- {m.key}: {m.value}" for m in memory_rows)
@@ -1235,6 +1236,9 @@ async def run_agent(
     # the target language is one of those we make the model answer in
     # English — it does that reliably — and the language safety net in
     # step 5b translates the finished answer.
+    # (A 2026-12-13 voice test tried generating Roman Urdu directly for
+    # spoken replies to save the rewrite call: qwen2.5:3b produced Urdu
+    # script gibberish every time — speed is not worth a broken answer.)
     generation_language = "en" if language in ("roman_ur", "ur") else language
 
     messages: list[dict[str, str]] = [
@@ -1266,6 +1270,13 @@ async def run_agent(
             )
             + "When a tool gives you data, summarize it plainly. "
               "Never invent numbers or claim actions you did not perform."
+            + (
+                "\nSPOKEN REPLY RULE (voice assistant): the user hears your "
+                "answer through speakers. Answer in ONE short sentence of at "
+                "most 15 words. No lists, no headings, no markdown, no "
+                "pleasantries — straight to the point, like a butler."
+                if voice else ""
+            )
         )},
         {"role": "user", "content": goal},
     ]
@@ -1289,7 +1300,7 @@ async def run_agent(
             spec_result = await complete_with_fallback(
                 messages, provider=provider,
                 tools=openai_tools(spec, list(mcp_tool_defs.values())),
-                temperature=0.3, max_tokens=1200,
+                temperature=0.3, max_tokens=400 if voice else 1200,
             )
             provider_used = spec_result.provider
             fallback = spec_result.fallback
@@ -1401,23 +1412,33 @@ async def run_agent(
         followup.append(
             {"role": "user", "content": (
                 lang_block +
-                "Answer the question that was actually asked, based only on "
-                "the tool results. Never copy instructions, hints or sample "
-                "text into your answer.\n\n"
-                "Tool results:\n" + "\n".join(executed_results) +
-                "\n\nWrite 2-4 short, plain sentences a non-technical person "
-                "can read. Say exactly what the tool returned — if the list "
-                "is empty, say plainly that there is nothing to show. "
-                "Never contradict a number the tool returned — writing 'no "
-                "members' when the tool returned 1 member is wrong; restate "
-                "the tool's numbers as they are. "
-                "Never invent numbers or claim an action you did not perform. "
-                "Do not mention tools, models or steps; just answer the person."
+                (
+                    # Voice: har token prompt-eval ka ~42ms CPU hai — spoken
+                    # reply ke liye instruction bhi chhoti rakhte hain.
+                    "Answer in ONE sentence of at most 15 words, based only "
+                    "on the tool results. Never invent numbers. Do not "
+                    "mention tools or steps.\n\nTool results:\n"
+                    + "\n".join(executed_results)
+                    if voice else
+                    "Answer the question that was actually asked, based only on "
+                    "the tool results. Never copy instructions, hints or sample "
+                    "text into your answer.\n\n"
+                    "Tool results:\n" + "\n".join(executed_results) +
+                    "\n\nWrite 2-4 short, plain sentences a non-technical person "
+                    "can read. Say exactly what the tool returned — if the list "
+                    "is empty, say plainly that there is nothing to show. "
+                    "Never contradict a number the tool returned — writing 'no "
+                    "members' when the tool returned 1 member is wrong; restate "
+                    "the tool's numbers as they are. "
+                    "Never invent numbers or claim an action you did not perform. "
+                    "Do not mention tools, models or steps; just answer the person."
+                )
             )}
         )
         try:
             follow = await complete_with_fallback(
-                followup, provider=provider, temperature=0.2, max_tokens=900
+                followup, provider=provider, temperature=0.2,
+                max_tokens=150 if voice else 900,
             )
             final_text = follow.text
             fallback = fallback or follow.fallback

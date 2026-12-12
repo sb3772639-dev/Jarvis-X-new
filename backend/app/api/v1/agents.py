@@ -481,7 +481,7 @@ async def voice_command(body: VoiceCommandIn, request: Request, db: DbSession) -
     try:
         run = await run_agent(
             db=db, org_id=org_id, user_id=user_id, role=role,
-            goal=text, locale=body.locale,
+            goal=text, locale=body.locale, voice=True,
         )
     except EmergencyStopActive:
         return {"status": "stopped", "emergency_stop": True,

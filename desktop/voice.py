@@ -1,21 +1,21 @@
-"""JARVIS X — always-on "Hey Jarvis" voice listener.
+﻿"""JARVIS X â€” always-on "Hey Jarvis" voice listener.
 
 How it works
 ------------
 1. The wake word ("hey_jarvis") is detected **locally** with openWakeWord /
    onnxruntime. Nothing is sent anywhere until the wake word is heard.
 2. Your command is recorded, transcribed with the free Google Web Speech API
-   (this part DOES use the internet — see limits below).
+   (this part DOES use the internet â€” see limits below).
 3. The transcript is POSTed to the JARVIS X backend, which runs it through the
    normal orchestrator: injection guard, RBAC, approval gates, audit log and
    emergency stop all still apply.
 4. The reply is spoken back with the Windows text-to-speech voices installed
    on this PC (fully offline).
 
-Honest limits — also documented in docs/KNOWN_GAPS.md
+Honest limits â€” also documented in docs/KNOWN_GAPS.md
 -----------------------------------------------------
 * Wake-word detection: 100% local, offline, no account, no key.
-* Transcription: free Google Web Speech API — needs internet, and the audio
+* Transcription: free Google Web Speech API â€” needs internet, and the audio
   leaves this machine. Roman Urdu is NOT supported by any free recognizer:
   speak English (--lang en-US, default) or Urdu (--lang ur-PK), or type Roman
   Urdu in the web app instead.
@@ -44,6 +44,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 
 import locks
@@ -58,14 +59,14 @@ WAKE_WORD = "hey_jarvis"
 WAKE_MIN_RMS = 100.0
 # A healthy mic never returns exact zeros (quiet room still measures
 # RMS 1-5 from ADC noise). Sustained digital silence means the endpoint
-# handle went stale (device change, sleep resume) — reopen the stream.
+# handle went stale (device change, sleep resume) â€” reopen the stream.
 MIC_STALL_SECONDS = 8.0
 
 
 class MicStalled(RuntimeError):
     """The microphone stream is returning digital silence."""
 SAMPLE_RATE = 16000          # openWakeWord expects 16 kHz
-CHUNK = 1280                 # 80 ms @ 16 kHz — the frame size it wants
+CHUNK = 1280                 # 80 ms @ 16 kHz â€” the frame size it wants
 
 logging.basicConfig(
     level=logging.INFO,
@@ -81,7 +82,7 @@ def _ensure_file_logging() -> None:
 
     The Startup entry runs us under pythonw.exe (no stderr), and when the
     boot script launches us through the venv shim the child's std handles
-    may not inherit the redirected files — either way console logs vanish
+    may not inherit the redirected files â€” either way console logs vanish
     and the listener becomes a black box. A file handler always works.
     """
     try:
@@ -91,7 +92,7 @@ def _ensure_file_logging() -> None:
             "%(asctime)s %(levelname)s [voice] %(message)s"))
         logger.addHandler(handler)
         # propagate stays on: interactive runs still mirror logs to stderr
-    except Exception:  # noqa: BLE001 — logging must never break listening
+    except Exception:  # noqa: BLE001 â€” logging must never break listening
         pass
 
 
@@ -104,7 +105,7 @@ def load_config() -> dict:
     path = CONFIG_DIR / "agent.json"
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001 — missing/corrupt config is normal
+    except Exception as exc:  # noqa: BLE001 â€” missing/corrupt config is normal
         logger.warning("no usable agent config (%s)", exc)
         return {}
 
@@ -141,7 +142,7 @@ def open_mic():
     pa = pyaudio.PyAudio()
     try:
         dev_rate = int(pa.get_default_input_device_info().get("defaultSampleRate", 0))
-    except Exception:  # noqa: BLE001 — no default device info
+    except Exception:  # noqa: BLE001 â€” no default device info
         dev_rate = 0
 
     stream = None
@@ -159,7 +160,7 @@ def open_mic():
             )
             rate = int(candidate)
             break
-        except Exception as exc:  # noqa: BLE001 — device may not support rate
+        except Exception as exc:  # noqa: BLE001 â€” device may not support rate
             logger.debug("mic refused %s Hz (%s)", candidate, exc)
     if stream is None:
         pa.terminate()
@@ -185,7 +186,7 @@ def _warmup(stream, rate: int, max_seconds: float = 30.0) -> None:
     On this machine a newly opened input stream returns exact zeros for
     ~20-30s while the audio engine ramps up (observed: playback during
     that window registered as 'loudest 0'). A healthy mic never reads
-    true zero — ADC noise measures RMS 1-5 — so the first non-zero chunk
+    true zero â€” ADC noise measures RMS 1-5 â€” so the first non-zero chunk
     means real audio is flowing.
     """
     end = time.time() + max_seconds
@@ -237,7 +238,7 @@ def load_wake_model():
 
     models_dir = Path(openwakeword.__file__).resolve().parent / "resources" / "models"
     if not (models_dir / "hey_jarvis_v0.1.onnx").exists():
-        logger.info("downloading wake-word model (one time)…")
+        logger.info("downloading wake-word model (one time)â€¦")
         download_models(["hey_jarvis"])
     return Model(wakeword_models=[WAKE_WORD], inference_framework="onnx")
 
@@ -262,7 +263,7 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
     """Block until the wake word is heard `patience` times.
 
     Returns (detected, ambient_noise). The ambient floor is the median
-    RMS of the last ~48s of scanning — measured BEFORE the user starts
+    RMS of the last ~48s of scanning â€” measured BEFORE the user starts
     their command, it can never be inflated by the command itself the
     way a post-wake calibration pass does (observed: calibration landed
     on the first words of the command, threshold tripled, and the whole
@@ -272,12 +273,12 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
     listener that "never triggers" shows in voice.log whether the mic is
     silent, the model is unsure, or the threshold is simply too high.
 
-    Hits are counted in a sliding ~1.2s window instead of strictly
+    Hits are counted in a sliding ~2.5s window instead of strictly
     back-to-back: Windows mic buffers drop frames between speech chunks,
     so a clear "Hey Jarvis" would score 0.98 on one frame and 0.0 on the
     next and never satisfy consecutive patience.
     """
-    window = max(patience, int(1.2 * rate / CHUNK))   # chunks per ~1.2s
+    window = max(patience, int(2.5 * rate / CHUNK))   # chunks per ~2.5s
     hits: deque[bool] = deque(maxlen=window)
     recent_rms: deque[float] = deque(maxlen=max(1, int(1.0 * rate / CHUNK)))
     noise_floor: deque[float] = deque(maxlen=600)     # last ~48s of room
@@ -312,7 +313,7 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
             best_rms = 0.0
         # The model scores with ~1s of buffer lag, so the phrase's energy
         # is often gone from the current chunk by the time the score peaks
-        # — gate on the loudest level seen in the last second instead.
+        # â€” gate on the loudest level seen in the last second instead.
         audible = max(recent_rms) if recent_rms else 0.0
         hits.append(score >= threshold and audible >= WAKE_MIN_RMS)
         if score >= threshold:
@@ -359,7 +360,7 @@ def speak(text: str, voice: str | None = None) -> None:
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
             timeout=60, capture_output=True,
         )
-    except Exception as exc:  # noqa: BLE001 — a mute speaker must not kill the loop
+    except Exception as exc:  # noqa: BLE001 â€” a mute speaker must not kill the loop
         logger.warning("could not speak (%s)", exc)
         print(text)
 
@@ -439,13 +440,139 @@ def transcribe(pcm: bytes, rate: int, language: str) -> tuple[str, str]:
 
 
 # -------------------------------------------------------------- the server
+# ------------------------------------------------- local fast path (0 sec)
+# Commands the desktop listener can answer or execute ITSELF: app kholna,
+# URL kholna, chitchat. Backend LLM ko is CPU par 25-70s lagte hain — yeh
+# layer unhe 0 second me karti hai, isliye "WhatsApp on karo" jaisi cheezein
+# foran chalti hain. Koi match nahi hua -> server (business commands).
+
+# (patterns, url, spoken label)
+_URL_APPS: tuple[tuple[tuple[str, ...], str, str], ...] = (
+    (("youtube", "\u06cc\u0648\u0679\u06cc\u0648\u0628"), "https://www.youtube.com", "YouTube"),
+    (("gmail", "email", "e-mail", "\u0627\u06cc \u0645\u06cc\u0644", "\u062c\u0645 \u0645\u06cc\u0644"),
+     "https://mail.google.com", "Gmail"),
+    (("facebook", "\u0641\u06cc\u0633 \u0628\u06a9"), "https://www.facebook.com", "Facebook"),
+    (("instagram", "\u0627\u0646\u0633\u0679\u0627\u06af\u0631\u0627\u0645"),
+     "https://www.instagram.com", "Instagram"),
+    (("chrome", "browser", "internet", "\u0628\u0631\u0627\u0648\u0632\u0631"),
+     "https://www.google.com", "browser"),
+    (("google", "\u06af\u0648\u06af\u0644"), "https://www.google.com", "Google"),
+)
+
+# Message-compose karne ki guzarish ho toh app tab bhi khol dein par server
+# hi aage baat kare — local layer "message bhejo" ko apne paas nahi rakhti.
+_GUARD_WORDS = ("message", "msg", "bhejo", "bhej", "send", "likho", "likh",
+                "call", "sms", "text karo")
+_BUSINESS_WORDS = ("task", "lead", "client", "invoice", "bill", "summary",
+                   "report", "revenue", "employee", "approval", "email",
+                   "kaam", "hisaab", "pana", "paisa")
+
+
+def _say_lang(used_lang: str, en: str, roman: str) -> str:
+    """Reply usi zubaan me jo user ne boli.
+
+    ur/hi boli gayi toh Roman Urdu (Windows SAPI Urdu script nahi padh
+    sakta — backend bhi Roman Urdu hi bolta hai), warna English.
+    """
+    return roman if used_lang.startswith(("ur", "hi")) else en
+
+
+def _open_url(url: str) -> bool:
+    try:
+        os.startfile(url)          # default browser
+        return True
+    except OSError:
+        return False
+
+
+def _open_whatsapp() -> bool:
+    """WhatsApp desktop app, warna WhatsApp Web fallback."""
+    try:
+        os.startfile("whatsapp:")  # protocol registered by the installer
+        return True
+    except OSError:
+        pass
+    for exe in (
+        Path(os.environ.get("LOCALAPPDATA", "")) / "WhatsApp" / "WhatsApp.exe",
+        Path(os.environ.get("ProgramFiles", "")) / "WhatsApp" / "WhatsApp.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "WhatsApp" / "WhatsAppStandalone64.exe",
+    ):
+        if exe.is_file():
+            try:
+                subprocess.Popen([str(exe)])
+                return True
+            except OSError:
+                continue
+    return _open_url("https://web.whatsapp.com")   # last resort
+
+
+def local_command(text: str, used_lang: str) -> str | None:
+    """Turant jawab/kaam agar command local hai — warna None (server ko)."""
+    t = re.sub(r"\s+", " ", (text or "").strip().lower())
+    if not t or len(t) > 90:
+        return None
+    guarded = any(w in t for w in _GUARD_WORDS)
+
+    # --- apps / URLs (0 second) ------------------------------------
+    if not guarded:
+        if any(p in t for p in ("whatsapp", "\u0648\u0627\u0679\u0633")):
+            if _open_whatsapp():
+                return _say_lang(used_lang, "WhatsApp is opening now.",
+                                 "WhatsApp khol diya hai.")
+        if any(p in t for p in ("notepad", "\u0646\u0648\u067c \u067e\u06cc\u0681")):
+            try:
+                subprocess.Popen(["notepad.exe"])
+                return _say_lang(used_lang, "Notepad is opening.",
+                                 "Notepad khol raha hoon.")
+            except OSError:
+                pass
+        if (any(p in t for p in ("calculator", "\u06a9\u06cc\u0644\u06a9\u0648\u0644\u06cc\u067c\u0631"))
+                or re.search(r"\bcalc\b", t)):
+            try:
+                subprocess.Popen(["calc.exe"])
+                return _say_lang(used_lang, "Calculator is opening.",
+                                 "Calculator khol raha hoon.")
+            except OSError:
+                pass
+        for words, url, label in _URL_APPS:
+            if any(p in t for p in words):
+                if _open_url(url):
+                    return _say_lang(used_lang, f"Opening {label}.",
+                                     f"{label} khol raha hoon.")
+
+    # --- chitchat (sirf tab jab command chhoti ho) ------------------
+    business = any(w in t for w in _BUSINESS_WORDS)
+    short = len(t) <= 45
+    if short and not business:
+        if re.search(r"\b(hi|hey|hello|salam|assalam)\b", t) or any(
+                p in t for p in ("kya haal", "kaise ho", "how are you",
+                                 "\u0627\u0644\u0633\u0644\u0627\u0645", "\u0633\u0644\u0627\u0645",
+                                 "\u06c1\u06cc\u0644\u0648")):
+            return _say_lang(used_lang,
+                             "Hello! I am listening — go ahead.",
+                             "Ji, main sun raha hoon — batayein.")
+        if any(p in t for p in ("thank", "shukriya", "\u0634\u06a9\u0631\u06cc\u062e")):
+            return _say_lang(used_lang, "You're welcome.", "Ji, welcome.")
+        if any(p in t for p in ("are you listening", "sun rahe ho",
+                                "sun raha ho", "can you hear me")):
+            return _say_lang(used_lang, "Yes — loud and clear.",
+                             "Ji, bilkul sun raha hoon.")
+        if any(p in t for p in ("time kya hua", "what's the time",
+                                "what is the time", "kitne baje",
+                                "waqt kya", "\u0648\u0642\u062a \u06a9\u06cc\u0627")):
+            now = datetime.now().strftime("%I:%M %p").lstrip("0")
+            return _say_lang(used_lang, f"It is {now} now.",
+                             f"Abhi time {now} hai.")
+    return None
+
+
 def run_command_on_server(server: str, token: str, text: str,
                           locale: str | None = None, timeout: int = 180) -> str:
     """POST the transcript and return words to speak back.
 
     Timeout is generous (180s): while a video renders, ffmpeg/Pillow
     saturate the CPU and Ollama queues the agent's LLM calls behind the
-    video script — a reply can legitimately take 2+ minutes. Timing out
+    video script â€” a reply can legitimately take 2+ minutes. Timing out
     there made Jarvis say "I could not reach the server" exactly when the
     user was talking to him.
     """
@@ -475,6 +602,16 @@ def run_command_on_server(server: str, token: str, text: str,
     reply = (data.get("reply") or "").strip()
     if data.get("emergency_stop"):
         return reply or "Emergency stop is active, so I am not running anything."
+    # Agar Jarvis ne koi action kiya jise manzoori chahiye (client/lead/
+    # task banaya waghera) toh user ko batayein — "bata ke karna".
+    approvals = data.get("approvals") or []
+    if approvals:
+        note = (" Approval request bhej di gayi hai — Approvals Center "
+                "mein manzoori ka intezaar hai."
+                if (locale or "").startswith(("ur", "hi")) else
+                " I have sent an approval request — it is waiting in the "
+                "Approvals Center.")
+        reply = (reply + note).strip()
     if not reply:
         return "I have no answer for that."
     return reply
@@ -483,7 +620,7 @@ def run_command_on_server(server: str, token: str, text: str,
 def acquire_lock(name: str) -> bool:
     """Single-instance guard: two listeners would fight over the microphone.
 
-    Uses an OS-level lock (see ``locks.py``) — a PID file alone is unsafe
+    Uses an OS-level lock (see ``locks.py``) â€” a PID file alone is unsafe
     because Windows can re-issue a dead PID to an unrelated process.
     """
     global _LOCK_HANDLE
@@ -500,7 +637,7 @@ def release_lock(name: str) -> None:
 
 # ------------------------------------------------------------------- loop
 def run_voice_loop(server: str, token: str, language: str = "en-US",
-                   threshold: float = 0.5, patience: int = 2,
+                   threshold: float = 0.25, patience: int = 2,
                    max_seconds: float = 8.0, once: bool = False,
                    use_tts: bool = True) -> int:
     model = load_wake_model()
@@ -510,16 +647,16 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
             _warmup(stream, rate)
             break
         except Exception as exc:  # noqa: BLE001
-            logger.warning("microphone unavailable (%s) — retrying in 5s", exc)
+            logger.warning("microphone unavailable (%s) â€” retrying in 5s", exc)
             time.sleep(5)
     else:
-        logger.error("no microphone available — voice listener stopped")
+        logger.error("no microphone available â€” voice listener stopped")
         return 3
     logger.info("listening for '%s' (threshold %.2f, mic %s Hz, lang %s)",
                 WAKE_WORD, threshold, rate, language)
     if use_tts:
         speak("Jarvis is listening.")
-        # The greeting contains the wake word — its speaker echo would
+        # The greeting contains the wake word â€” its speaker echo would
         # immediately re-trigger detection (observed: wake 5s later).
         _drain(stream, 3.0)
     logger.info("scanning for wake word now")
@@ -535,7 +672,7 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                     break
                 logger.info("wake word detected")
                 # Order matters: drop the wake-word tail, THEN chime and
-                # keep its ring-down — any post-wake "calibration" lands
+                # keep its ring-down â€” any post-wake "calibration" lands
                 # on the user's command and inflates the threshold. The
                 # noise floor comes from wait_for_wake instead.
                 wake_tail = _drain(stream, 0.3)
@@ -546,9 +683,9 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                     prefix=wake_tail + ringdown,
                     max_seconds=max_seconds)
                 if speech_s < 0.8:
-                    # Echo tail / noise, not a command — don't waste a
+                    # Echo tail / noise, not a command â€” don't waste a
                     # network round trip where Google hallucinates junk.
-                    logger.info("capture too short (%.1fs of speech) — skipping STT",
+                    logger.info("capture too short (%.1fs of speech) â€” skipping STT",
                                 speech_s)
                     if once:
                         break
@@ -569,6 +706,27 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                         break
                     continue
                 logger.info("heard (%s): %s", used_lang, text)
+                # Pehle local fast path — app/URL/chitchat 0 second me.
+                fast = local_command(text, used_lang)
+                if fast is not None:
+                    logger.info("local reply: %s", fast)
+                    if use_tts:
+                        speak(fast)
+                        _drain(stream, 3.0)   # apni awaz dobara wake na kare
+                    else:
+                        print(fast)
+                    if once:
+                        break
+                    continue
+                if use_tts:
+                    # Server ko jawab aane me 30-90s lagte hain (CPU par
+                    # local LLM) — turant chhota ack bolke user ko pata
+                    # chale ke Jarvis ne sun liya aur kaam kar raha hai.
+                    # Warna chupi hui wait hi "no response" lagti thi.
+                    ack = ("Ji, ek moment." if used_lang.startswith(("ur", "hi"))
+                           else "One moment, please.")
+                    logger.info("ack: %s", ack)
+                    speak(ack)
                 reply = run_command_on_server(
                     server, token, text, locale=_locale_for(used_lang))
                 logger.info("reply: %s", reply)
@@ -586,7 +744,7 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
             except MicStalled as exc:
                 # Self-heal: a stale endpoint handle is silently dead.
                 # Reopening picks up the current default device.
-                logger.warning("%s — reopening microphone", exc)
+                logger.warning("%s â€” reopening microphone", exc)
                 try:
                     stream.close()
                     pa.terminate()
@@ -600,17 +758,17 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                         logger.info("microphone reopened at %s Hz", rate)
                         break
                     except Exception as exc2:  # noqa: BLE001
-                        logger.warning("reopen failed (%s) — retrying", exc2)
+                        logger.warning("reopen failed (%s) â€” retrying", exc2)
                         time.sleep(3)
                 else:
-                    logger.error("microphone unavailable — listener stopped")
+                    logger.error("microphone unavailable â€” listener stopped")
                     return 4
                 continue
-            except Exception as exc:  # noqa: BLE001 — a hiccup must not kill her
+            except Exception as exc:  # noqa: BLE001 â€” a hiccup must not kill her
                 cycles += 1
                 logger.exception("listen cycle failed (%s)", exc)
                 if cycles >= 25:
-                    logger.error("too many failures — giving up")
+                    logger.error("too many failures â€” giving up")
                     break
                 time.sleep(2)
                 continue
@@ -636,15 +794,15 @@ def self_test() -> int:
         nonlocal ok
         try:
             detail = fn()
-            print(f"{label:<14}: OK" + (f" — {detail}" if detail else ""))
+            print(f"{label:<14}: OK" + (f" â€” {detail}" if detail else ""))
         except Exception as exc:  # noqa: BLE001
             ok = False
-            print(f"{label:<14}: FAIL — {type(exc).__name__}: {exc}")
+            print(f"{label:<14}: FAIL â€” {type(exc).__name__}: {exc}")
 
     def cfg_check() -> str:
         cfg = load_config()
         if not cfg.get("token") or not cfg.get("server_url"):
-            raise RuntimeError("not paired — run: python agent.py --pair")
+            raise RuntimeError("not paired â€” run: python agent.py --pair")
         return f"server={cfg['server_url']}"
 
     def server_check() -> str:
@@ -654,7 +812,7 @@ def self_test() -> int:
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode() or "{}")
         if "jobs" not in data:
-            raise RuntimeError("unexpected response — is this a JARVIS X server?")
+            raise RuntimeError("unexpected response â€” is this a JARVIS X server?")
         return "token accepted"
 
     def model_check() -> str:
@@ -674,7 +832,7 @@ def self_test() -> int:
 
     def tts_check() -> str:
         if not IS_WINDOWS:
-            return "not Windows — replies are printed"
+            return "not Windows â€” replies are printed"
         out = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command",
              "Add-Type -AssemblyName System.Speech;"
@@ -705,10 +863,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="backend URL (defaults to the paired server)")
     parser.add_argument("--lang", default="en-US",
                         help="transcription language: en-US (default) or ur-PK")
-    parser.add_argument("--threshold", type=float, default=0.5,
-                        help="wake-word sensitivity 0.1–0.9 (lower = more sensitive)")
+    parser.add_argument("--threshold", type=float, default=0.25,
+                        help="wake-word sensitivity 0.1â€“0.9 (lower = more sensitive)")
     parser.add_argument("--patience", type=int, default=2,
-                        help="consecutive frames required (higher = fewer false alarms)")
+                        help="hits required within ~2.5s (higher = fewer false alarms)")
     parser.add_argument("--max-seconds", type=float, default=8.0,
                         help="longest command to record")
     parser.add_argument("--once", action="store_true",
@@ -731,7 +889,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.text:
-        # Bypass mic + wake word — direct command path (also the test hook).
+        # Bypass mic + wake word â€” direct command path (also the test hook).
         logger.info("text command: %s", args.text)
         reply = run_command_on_server(server, token, args.text)
         logger.info("reply: %s", reply)
@@ -742,7 +900,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not acquire_lock("voice"):
-        logger.info("another voice listener is already running — exiting")
+        logger.info("another voice listener is already running â€” exiting")
         print("A Hey-Jarvis listener is already running.")
         return 0
     try:
@@ -756,7 +914,7 @@ def main(argv: list[str] | None = None) -> int:
             use_tts=not args.no_speak,
         )
     except Exception:
-        # A crash must land in voice.log — a silent black-box listener is
+        # A crash must land in voice.log â€” a silent black-box listener is
         # exactly the failure mode this file logging exists to prevent.
         logger.exception("voice listener crashed")
         return 1
