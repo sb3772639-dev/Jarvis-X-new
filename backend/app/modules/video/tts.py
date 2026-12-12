@@ -22,6 +22,12 @@ VOICES = {
     "ur": "ur-PK-UrduNeural",
 }
 
+# A narration scene is normally synthesised in 5-15s; a rate-limited or
+# flaky network can stall the stream indefinitely (the job then sits on
+# "Voiceover X/5" forever). 60s is generous — after that we fall back to
+# the offline Windows SAPI voice instead of hanging the whole render.
+EDGE_TTS_TIMEOUT = 60.0
+
 
 @dataclass
 class WordTick:
@@ -50,6 +56,8 @@ async def synthesize(text: str, out_base: Path, language: str = "en",
 
 
 async def _edge_tts(text: str, out_base: Path, voice: str) -> Narration:
+    import asyncio
+
     import edge_tts
 
     out = out_base.with_suffix(".mp3")
@@ -57,16 +65,24 @@ async def _edge_tts(text: str, out_base: Path, voice: str) -> Narration:
     # the subtitles, so ask for WordBoundary explicitly.
     communicate = edge_tts.Communicate(text, voice, boundary="WordBoundary")
     words: list[WordTick] = []
-    with open(out, "wb") as fh:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                fh.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                # edge-tts offsets are 100-nanosecond ticks
-                start = chunk["offset"] / 1e7
-                dur = chunk["duration"] / 1e7
-                words.append(WordTick(start, start + dur, str(chunk["text"])))
-    if out.stat().st_size == 0:
+
+    async def _stream() -> None:
+        with open(out, "wb") as fh:
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    fh.write(chunk["data"])
+                elif chunk["type"] == "WordBoundary":
+                    # edge-tts offsets are 100-nanosecond ticks
+                    start = chunk["offset"] / 1e7
+                    dur = chunk["duration"] / 1e7
+                    words.append(WordTick(start, start + dur, str(chunk["text"])))
+
+    # Rate-limiting or a flaky network can stall the stream forever — a hung
+    # job shows "Voiceover X/5" for all eternity. Timeout -> caller falls
+    # back to the offline Windows SAPI voice.
+    await asyncio.wait_for(_stream(), timeout=EDGE_TTS_TIMEOUT)
+
+    if not out.exists() or out.stat().st_size == 0:
         raise RuntimeError("edge-tts produced empty audio")
     duration = _audio_duration(out)
     # give the last word room to breathe

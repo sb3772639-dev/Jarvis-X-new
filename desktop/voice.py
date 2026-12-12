@@ -43,6 +43,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from pathlib import Path
 
 import locks
@@ -65,17 +66,20 @@ CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "JarvisX"
 
 
 def _ensure_file_logging() -> None:
-    """The Startup entry runs us under pythonw.exe, where stderr does not
-    exist — without this, a background listener would be completely silent."""
-    if sys.stderr is not None:
-        return
+    """Always log to %LOCALAPPDATA%/JarvisX/voice.log.
+
+    The Startup entry runs us under pythonw.exe (no stderr), and when the
+    boot script launches us through the venv shim the child's std handles
+    may not inherit the redirected files — either way console logs vanish
+    and the listener becomes a black box. A file handler always works.
+    """
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         handler = logging.FileHandler(CONFIG_DIR / "voice.log", encoding="utf-8")
         handler.setFormatter(logging.Formatter(
             "%(asctime)s %(levelname)s [voice] %(message)s"))
         logger.addHandler(handler)
-        logger.propagate = False
+        # propagate stays on: interactive runs still mirror logs to stderr
     except Exception:  # noqa: BLE001 — logging must never break listening
         pass
 
@@ -163,30 +167,40 @@ def _drain(stream, seconds: float) -> None:
 
 
 def record_command(stream, rate: int, max_seconds: float = 8.0,
-                   silence_seconds: float = 1.3) -> bytes:
-    """Record until the speaker pauses, with an adaptive noise threshold."""
-    ambient: list[float] = []
-    until = time.time() + 0.3
-    while time.time() < until:
-        ambient.append(_rms(stream.read(CHUNK, exception_on_overflow=False)))
-    noise = sorted(ambient)[len(ambient) // 2] if ambient else 0.0
-    threshold = max(400.0, noise * 4.0)
+                   silence_seconds: float = 1.3) -> tuple[bytes, float]:
+    """Record until the speaker pauses, with an adaptive noise threshold.
 
+    Calibration frames are KEPT in the recording: previously the 0.3s
+    calibration ran before recording started, so speech that began right
+    after the wake chime was cut off and Google heard only its tail.
+    """
     frames: list[bytes] = []
+    t0 = time.time()
+    # Phase 1: calibrate the noise floor, but keep every frame.
+    ambient: list[float] = []
+    while time.time() - t0 < 0.4:
+        pcm = stream.read(CHUNK, exception_on_overflow=False)
+        frames.append(pcm)
+        ambient.append(_rms(pcm))
+    noise = sorted(ambient)[len(ambient) // 2] if ambient else 0.0
+    threshold = max(300.0, noise * 3.0)
+
+    # Phase 2: capture until the speaker pauses (or time runs out).
     started = False
     silent = 0.0
-    t0 = time.time()
+    speech_seconds = 0.0
     while time.time() - t0 < max_seconds:
         pcm = stream.read(CHUNK, exception_on_overflow=False)
         frames.append(pcm)
         if _rms(pcm) >= threshold:
             started = True
             silent = 0.0
+            speech_seconds += CHUNK / float(rate)
         elif started:
             silent += CHUNK / float(rate)
             if silent >= silence_seconds:
                 break
-    return b"".join(frames)
+    return b"".join(frames), speech_seconds
 
 
 # --------------------------------------------------------------- wake word
@@ -219,17 +233,40 @@ def _score(scores, key: str) -> float:
 
 
 def wait_for_wake(stream, model, rate: int, threshold: float, patience: int) -> bool:
-    """Block until the wake word is heard `patience` frames in a row."""
-    above = 0
+    """Block until the wake word is heard `patience` times.
+
+    Diagnostics: the best score seen is logged every few seconds, so a
+    listener that "never triggers" shows in voice.log whether the mic is
+    silent, the model is unsure, or the threshold is simply too high.
+
+    Hits are counted in a sliding ~1.2s window instead of strictly
+    back-to-back: Windows mic buffers drop frames between speech chunks,
+    so a clear "Hey Jarvis" would score 0.98 on one frame and 0.0 on the
+    next and never satisfy consecutive patience.
+    """
+    window = max(patience, int(1.2 * rate / CHUNK))   # chunks per ~1.2s
+    hits: deque[bool] = deque(maxlen=window)
+    chunks = 0
+    best = 0.0
+    best_rms = 0.0
+    log_every = max(1, int(5 * rate / CHUNK))
     while True:
         pcm = stream.read(CHUNK, exception_on_overflow=False)
         score = _score(model.predict(_to_16k(pcm, rate)), WAKE_WORD)
-        if score >= threshold:
-            above += 1
-            if above >= patience:
-                return True
-        else:
-            above = 0
+        rms = _rms(pcm)
+        chunks += 1
+        if score > best:
+            best = score
+        if rms > best_rms:
+            best_rms = rms
+        if chunks % log_every == 0:
+            logger.info("wake scan: best score %.2f, loudest %.0f (threshold %.2f, need %d in %.1fs)",
+                        best, best_rms, threshold, patience, window * CHUNK / rate)
+            best = 0.0
+            best_rms = 0.0
+        hits.append(score >= threshold)
+        if sum(hits) >= patience:
+            return True
 
 
 # ------------------------------------------------------------- speech out
@@ -284,27 +321,76 @@ def chime() -> None:
 
 
 # ---------------------------------------------------------------- speech in
-def transcribe(pcm: bytes, rate: int, language: str) -> str:
-    """Free Google Web Speech transcription. Empty string = not understood."""
+# Google's free recognizer is English-first; a Roman-Urdu speaker's spoken
+# Urdu/Hindi often comes back empty on en-US. Try a small cascade and take
+# the first transcription that understands the audio.
+STT_LANG_CASCADE = ("en-US", "ur-PK", "hi-IN")
+
+
+def _looks_like_speech(text: str) -> bool:
+    """Reject noise hallucinations (e.g. 'UcUOO3UO U?U^' from ur-PK).
+
+    Google happily returns garbled junk for near-silence; sending that to
+    the agent wastes a round trip and confuses the user. Real speech is
+    overwhelmingly letters and spaces.
+    """
+    if len(text) < 4:
+        return False
+    letters = sum(c.isalpha() or c.isspace() for c in text)
+    return letters / len(text) >= 0.75
+
+
+def _locale_for(lang: str) -> str | None:
+    """Backend locale that matches the language we transcribed with."""
+    return "ur" if lang.lower().startswith("ur") else None
+
+
+def transcribe(pcm: bytes, rate: int, language: str) -> tuple[str, str]:
+    """Transcribe with language fallback. Returns (text, language_used).
+
+    Empty text = the audio was heard but not understood in any language.
+    Raises RuntimeError only when EVERY attempt hit a network/service error.
+    """
     import speech_recognition as sr
 
     if not pcm or len(pcm) < rate:      # less than a second of audio
-        return ""
+        return "", language
     rec = sr.Recognizer()
     rec.operation_timeout = 20           # never hang forever on the network
-    try:
-        return (rec.recognize_google(sr.AudioData(pcm, rate, 2),
-                                     language=language) or "").strip()
-    except sr.UnknownValueError:
-        return ""
-    except sr.RequestError as exc:
-        raise RuntimeError(f"speech service unavailable ({exc})") from exc
+    audio = sr.AudioData(pcm, rate, 2)
+    tried: list[str] = []
+    errors: list[str] = []
+    for lang in dict.fromkeys([language, *STT_LANG_CASCADE]):
+        tried.append(lang)
+        try:
+            text = (rec.recognize_google(audio, language=lang) or "").strip()
+            if text and _looks_like_speech(text):
+                if lang != language:
+                    logger.info("transcribed via fallback lang %s", lang)
+                return text, lang
+            if text:
+                logger.info("discarded noise hallucination from %s: %r", lang, text)
+        except sr.UnknownValueError:
+            continue                     # this language did not get it
+        except sr.RequestError as exc:
+            errors.append(f"{lang}: {exc}")
+    if errors and len(errors) == len(tried):
+        raise RuntimeError(
+            "speech service unavailable (" + "; ".join(errors) + ")")
+    return "", language
 
 
 # -------------------------------------------------------------- the server
 def run_command_on_server(server: str, token: str, text: str,
-                          locale: str | None = None, timeout: int = 90) -> str:
-    """POST the transcript and return words to speak back."""
+                          locale: str | None = None, timeout: int = 180) -> str:
+    """POST the transcript and return words to speak back.
+
+    Timeout is generous (180s): while a video renders, ffmpeg/Pillow
+    saturate the CPU and Ollama queues the agent's LLM calls behind the
+    video script — a reply can legitimately take 2+ minutes. Timing out
+    there made Jarvis say "I could not reach the server" exactly when the
+    user was talking to him.
+    """
     url = server.rstrip("/") + "/api/v1/agents/voice-command"
     payload: dict = {"text": text}
     if locale:
@@ -374,6 +460,9 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                 WAKE_WORD, threshold, rate, language)
     if use_tts:
         speak("Jarvis is listening.")
+        # The greeting contains the wake word — its speaker echo would
+        # immediately re-trigger detection (observed: wake 5s later).
+        _drain(stream, 3.0)
 
     interrupted = False
     cycles = 0
@@ -384,26 +473,46 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                     break
                 logger.info("wake word detected")
                 chime()
-                _drain(stream, 0.3)           # drop the tail of "Hey Jarvis"
-                pcm = record_command(stream, rate, max_seconds=max_seconds)
-                try:
-                    text = transcribe(pcm, rate, language)
-                except RuntimeError as exc:
-                    logger.error("%s", exc)
-                    speak("My speech service is unavailable right now.")
-                    continue
-                if not text:
-                    logger.info("nothing understood")
-                    speak("I did not catch that.")
+                # Let the chime + its room echo decay BEFORE calibration,
+                # otherwise the noise floor is measured on the beep and the
+                # real command sits below threshold.
+                _drain(stream, 0.8)
+                pcm, speech_s = record_command(stream, rate,
+                                               max_seconds=max_seconds)
+                if speech_s < 0.8:
+                    # Echo tail / noise, not a command — don't waste a
+                    # network round trip where Google hallucinates junk.
+                    logger.info("capture too short (%.1fs of speech) — skipping STT",
+                                speech_s)
                     if once:
                         break
                     continue
-                logger.info("heard: %s", text)
-                reply = run_command_on_server(server, token, text)
+                try:
+                    text, used_lang = transcribe(pcm, rate, language)
+                except RuntimeError as exc:
+                    logger.error("%s", exc)
+                    speak("My speech service is unavailable right now.")
+                    _drain(stream, 3.0)       # kill the echo loop
+                    continue
+                if not text:
+                    logger.info("nothing understood (tried %s)",
+                                ", ".join(dict.fromkeys([language, *STT_LANG_CASCADE])))
+                    speak("I did not catch that.")
+                    _drain(stream, 3.0)       # its echo re-triggered wake
+                    if once:
+                        break
+                    continue
+                logger.info("heard (%s): %s", used_lang, text)
+                reply = run_command_on_server(
+                    server, token, text, locale=_locale_for(used_lang))
                 logger.info("reply: %s", reply)
                 if use_tts:
                     speak(reply)
-                    _drain(stream, 2.0)        # ignore our own voice on the mic
+                    # Our own voice through the speakers re-triggers the
+                    # wake model (observed: wake 1-3s after every reply,
+                    # then an endless "nothing understood" loop). Deafen
+                    # long enough for the echo to die.
+                    _drain(stream, 3.0)
                 else:
                     print(reply)
                 if once:
@@ -515,6 +624,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="longest command to record")
     parser.add_argument("--once", action="store_true",
                         help="answer one command and exit (for testing)")
+    parser.add_argument("--text", default="",
+                        help="skip the mic: run this typed command, speak the reply, exit")
     parser.add_argument("--no-speak", action="store_true",
                         help="print replies instead of speaking them")
     parser.add_argument("--self-test", action="store_true")
@@ -530,6 +641,17 @@ def main(argv: list[str] | None = None) -> int:
         print("Not paired. Run: python agent.py --pair")
         return 2
 
+    if args.text:
+        # Bypass mic + wake word — direct command path (also the test hook).
+        logger.info("text command: %s", args.text)
+        reply = run_command_on_server(server, token, args.text)
+        logger.info("reply: %s", reply)
+        if args.no_speak:
+            print(reply)
+        else:
+            speak(reply)
+        return 0
+
     if not acquire_lock("voice"):
         logger.info("another voice listener is already running — exiting")
         print("A Hey-Jarvis listener is already running.")
@@ -544,6 +666,11 @@ def main(argv: list[str] | None = None) -> int:
             once=args.once,
             use_tts=not args.no_speak,
         )
+    except Exception:
+        # A crash must land in voice.log — a silent black-box listener is
+        # exactly the failure mode this file logging exists to prevent.
+        logger.exception("voice listener crashed")
+        return 1
     finally:
         release_lock("voice")
 
