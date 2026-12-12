@@ -53,6 +53,17 @@ IS_WINDOWS = sys.platform == "win32"
 # Kept alive for the whole process so the OS cannot drop the lock.
 _LOCK_HANDLE = None
 WAKE_WORD = "hey_jarvis"
+# A wake hit must also be AUDIBLE: the model occasionally fires 0.9+ on
+# near-silence (fan hum), which then records nothing and loops.
+WAKE_MIN_RMS = 100.0
+# A healthy mic never returns exact zeros (quiet room still measures
+# RMS 1-5 from ADC noise). Sustained digital silence means the endpoint
+# handle went stale (device change, sleep resume) — reopen the stream.
+MIC_STALL_SECONDS = 8.0
+
+
+class MicStalled(RuntimeError):
+    """The microphone stream is returning digital silence."""
 SAMPLE_RATE = 16000          # openWakeWord expects 16 kHz
 CHUNK = 1280                 # 80 ms @ 16 kHz — the frame size it wants
 
@@ -156,36 +167,50 @@ def open_mic():
     return pa, stream, rate
 
 
-def _drain(stream, seconds: float) -> None:
-    """Throw away audio (used after speaking so playback cannot re-trigger)."""
+def _drain(stream, seconds: float) -> bytes:
+    """Throw away audio, but RETURN it (callers keep it as recording prefix)."""
+    chunks: list[bytes] = []
     end = time.time() + seconds
     while time.time() < end:
         try:
-            stream.read(CHUNK, exception_on_overflow=False)
+            chunks.append(stream.read(CHUNK, exception_on_overflow=False))
+        except Exception:  # noqa: BLE001
+            break
+    return b"".join(chunks)
+
+
+def _warmup(stream, rate: int, max_seconds: float = 30.0) -> None:
+    """Read away the digital silence a fresh WASAPI stream delivers.
+
+    On this machine a newly opened input stream returns exact zeros for
+    ~20-30s while the audio engine ramps up (observed: playback during
+    that window registered as 'loudest 0'). A healthy mic never reads
+    true zero — ADC noise measures RMS 1-5 — so the first non-zero chunk
+    means real audio is flowing.
+    """
+    end = time.time() + max_seconds
+    while time.time() < end:
+        try:
+            pcm = stream.read(CHUNK, exception_on_overflow=False)
         except Exception:  # noqa: BLE001
             return
+        if _rms(pcm) > 0.0:
+            return
+    logger.warning("mic still silent after %.0fs warm-up", max_seconds)
 
 
-def record_command(stream, rate: int, max_seconds: float = 8.0,
+def record_command(stream, rate: int, *, noise: float, prefix: bytes = b"",
+                   max_seconds: float = 8.0,
                    silence_seconds: float = 1.3) -> tuple[bytes, float]:
-    """Record until the speaker pauses, with an adaptive noise threshold.
+    """Phase-2 capture: record until the speaker pauses.
 
-    Calibration frames are KEPT in the recording: previously the 0.3s
-    calibration ran before recording started, so speech that began right
-    after the wake chime was cut off and Google heard only its tail.
+    `prefix` (wake tail + calibration + chime ring-down) is prepended so
+    no audio is ever lost; `noise` comes from `_calibrate` and sets the
+    speech threshold. Returns (audio, seconds_of_detected_speech).
     """
-    frames: list[bytes] = []
+    threshold = max(150.0, noise * 3.0)
+    frames: list[bytes] = [prefix] if prefix else []
     t0 = time.time()
-    # Phase 1: calibrate the noise floor, but keep every frame.
-    ambient: list[float] = []
-    while time.time() - t0 < 0.4:
-        pcm = stream.read(CHUNK, exception_on_overflow=False)
-        frames.append(pcm)
-        ambient.append(_rms(pcm))
-    noise = sorted(ambient)[len(ambient) // 2] if ambient else 0.0
-    threshold = max(300.0, noise * 3.0)
-
-    # Phase 2: capture until the speaker pauses (or time runs out).
     started = False
     silent = 0.0
     speech_seconds = 0.0
@@ -232,8 +257,16 @@ def _score(scores, key: str) -> float:
         return 0.0
 
 
-def wait_for_wake(stream, model, rate: int, threshold: float, patience: int) -> bool:
+def wait_for_wake(stream, model, rate: int, threshold: float,
+                  patience: int) -> tuple[bool, float]:
     """Block until the wake word is heard `patience` times.
+
+    Returns (detected, ambient_noise). The ambient floor is the median
+    RMS of the last ~48s of scanning — measured BEFORE the user starts
+    their command, it can never be inflated by the command itself the
+    way a post-wake calibration pass does (observed: calibration landed
+    on the first words of the command, threshold tripled, and the whole
+    utterance registered as 0.0s of speech).
 
     Diagnostics: the best score seen is logged every few seconds, so a
     listener that "never triggers" shows in voice.log whether the mic is
@@ -246,14 +279,27 @@ def wait_for_wake(stream, model, rate: int, threshold: float, patience: int) -> 
     """
     window = max(patience, int(1.2 * rate / CHUNK))   # chunks per ~1.2s
     hits: deque[bool] = deque(maxlen=window)
+    recent_rms: deque[float] = deque(maxlen=max(1, int(1.0 * rate / CHUNK)))
+    noise_floor: deque[float] = deque(maxlen=600)     # last ~48s of room
     chunks = 0
     best = 0.0
     best_rms = 0.0
+    zeros = 0
+    stall_chunks = max(1, int(MIC_STALL_SECONDS * rate / CHUNK))
     log_every = max(1, int(5 * rate / CHUNK))
     while True:
         pcm = stream.read(CHUNK, exception_on_overflow=False)
         score = _score(model.predict(_to_16k(pcm, rate)), WAKE_WORD)
         rms = _rms(pcm)
+        if rms == 0.0:
+            zeros += 1
+            if zeros >= stall_chunks:
+                raise MicStalled(
+                    f"mic silent for {MIC_STALL_SECONDS:.0f}s (digital zeros)")
+        else:
+            zeros = 0
+        recent_rms.append(rms)
+        noise_floor.append(rms)
         chunks += 1
         if score > best:
             best = score
@@ -264,9 +310,21 @@ def wait_for_wake(stream, model, rate: int, threshold: float, patience: int) -> 
                         best, best_rms, threshold, patience, window * CHUNK / rate)
             best = 0.0
             best_rms = 0.0
-        hits.append(score >= threshold)
+        # The model scores with ~1s of buffer lag, so the phrase's energy
+        # is often gone from the current chunk by the time the score peaks
+        # — gate on the loudest level seen in the last second instead.
+        audible = max(recent_rms) if recent_rms else 0.0
+        hits.append(score >= threshold and audible >= WAKE_MIN_RMS)
+        if score >= threshold:
+            logger.info("wake hit: score %.2f, loudest %.0f in 1s (min %.0f)",
+                        score, audible, WAKE_MIN_RMS)
         if sum(hits) >= patience:
-            return True
+            # Median of the recent room = true noise floor (the wake
+            # phrase itself is a tiny minority of the window).
+            noise = (sorted(noise_floor)[len(noise_floor) // 2]
+                     if noise_floor else 0.0)
+            logger.info("wake accepted (ambient noise floor %.0f)", noise)
+            return True, noise
 
 
 # ------------------------------------------------------------- speech out
@@ -449,6 +507,7 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
     for attempt in range(10):                 # mic may be busy at boot
         try:
             pa, stream, rate = open_mic()
+            _warmup(stream, rate)
             break
         except Exception as exc:  # noqa: BLE001
             logger.warning("microphone unavailable (%s) — retrying in 5s", exc)
@@ -463,22 +522,29 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
         # The greeting contains the wake word — its speaker echo would
         # immediately re-trigger detection (observed: wake 5s later).
         _drain(stream, 3.0)
+    logger.info("scanning for wake word now")
 
     interrupted = False
     cycles = 0
     try:
         while True:
             try:
-                if not wait_for_wake(stream, model, rate, threshold, patience):
+                detected, noise = wait_for_wake(stream, model, rate,
+                                                threshold, patience)
+                if not detected:
                     break
                 logger.info("wake word detected")
+                # Order matters: drop the wake-word tail, THEN chime and
+                # keep its ring-down — any post-wake "calibration" lands
+                # on the user's command and inflates the threshold. The
+                # noise floor comes from wait_for_wake instead.
+                wake_tail = _drain(stream, 0.3)
                 chime()
-                # Let the chime + its room echo decay BEFORE calibration,
-                # otherwise the noise floor is measured on the beep and the
-                # real command sits below threshold.
-                _drain(stream, 0.8)
-                pcm, speech_s = record_command(stream, rate,
-                                               max_seconds=max_seconds)
+                ringdown = _drain(stream, 0.5)
+                pcm, speech_s = record_command(
+                    stream, rate, noise=noise,
+                    prefix=wake_tail + ringdown,
+                    max_seconds=max_seconds)
                 if speech_s < 0.8:
                     # Echo tail / noise, not a command — don't waste a
                     # network round trip where Google hallucinates junk.
@@ -517,6 +583,29 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                     print(reply)
                 if once:
                     break
+            except MicStalled as exc:
+                # Self-heal: a stale endpoint handle is silently dead.
+                # Reopening picks up the current default device.
+                logger.warning("%s — reopening microphone", exc)
+                try:
+                    stream.close()
+                    pa.terminate()
+                except Exception:  # noqa: BLE001
+                    pass
+                for _ in range(5):
+                    try:
+                        pa, stream, rate = open_mic()
+                        _warmup(stream, rate)
+                        _drain(stream, 0.5)
+                        logger.info("microphone reopened at %s Hz", rate)
+                        break
+                    except Exception as exc2:  # noqa: BLE001
+                        logger.warning("reopen failed (%s) — retrying", exc2)
+                        time.sleep(3)
+                else:
+                    logger.error("microphone unavailable — listener stopped")
+                    return 4
+                continue
             except Exception as exc:  # noqa: BLE001 — a hiccup must not kill her
                 cycles += 1
                 logger.exception("listen cycle failed (%s)", exc)

@@ -368,3 +368,43 @@ rehti hai.
 console se OAuth client banayein, redirect URI
 `http://localhost:8000/api/v1/video/youtube/callback`, `.env` mein keys,
 phir dashboard se **Connect YouTube**.
+
+## 19. 🟡 Voice listener — speaker-loopback se E2E test nahi ho sakta
+
+**Kya fix hua (2026-12-12):** `desktop/voice.py` mein asli "nahi sun
+pa raha" bugs the — sab fixed:
+- **Always-on file logging** (`%LOCALAPPDATA%/JarvisX/voice.log`) — ab
+  listener black box nahi hai; wake scores, STT, replies sab log hote hain.
+- **Sliding-window wake detection** — Windows mic buffers speech ke
+  beech frames drop karte the; ab 1.2s window me 2 hits = wake.
+- **Model lag RMS gate** — model ~1s buffer lag ke saath score deta hai;
+  gate ab last-1s ke loudest RMS par lagta hai (asli "Hey Jarvis" kabhi
+  reject nahi hoga).
+- **Noise floor = scanning ka median** — post-wake calibration user ke
+  command par land karke threshold 3× kar deta tha (0.0s speech);
+  ab wait_for_wake ke doran ka room median use hota hai.
+- **Multi-language STT cascade** (en-US → ur-PK → hi-IN) + **hallucination
+  filter** (noise par Google ke garbled jawab filter hote hain).
+- **Echo-loop drains** — Jarvis ki apni awaz (greeting/reply) wake word
+  ko re-trigger karke endless "nothing understood" cycle banati thi; ab
+  greeting/reply ke baad 3s deaf.
+- **Mic stall self-heal** — fresh WASAPI streams ~20-30s digital silence
+  dete hain aur device change par stream dead ho jati hai; ab 8s pure
+  zeros = auto-reopen, startup par warm-up drain.
+- **180s server timeout** — video render ke CPU/Ollama load par backend
+  reply 90s me nahi aati thi ("I could not reach the server" — user ke
+  "jawab nahi de raha" ka asli cause).
+- Speech-duration gate (<0.8s = STT skip) + speech-silence threshold
+  floor 150.
+
+**Kya abhi bhi limited hai:**
+- **Speaker → mic loopback test unreliable hai** — Windows AEC (acoustic
+  echo cancellation) laptop speakers ki awaz mic se cancel karta hai,
+  isliye automated "wav play karke test" weak pickup par atak jata hai.
+  Component-level proof hai: wake detect ✓ (real speech par multiple
+  baar), STT ✓ (direct audio + asli Roman Urdu transcription), backend
+  ✓ (voice-command E2E), speak ✓. **Insani seedhi awaz AEC se cancel
+  nahi hoti — user ko seedha mic ke saamne bolna chahiye.**
+- Google Web Speech STT **internet mangta hai** (offline nahi).
+- Roman Urdu words en-US me often theek transcribe hote hain; spoken
+  Urdu ur-PK cascade par jaati hai.
