@@ -699,7 +699,7 @@ def run_command_on_server(server: str, token: str, text: str,
     # Agar Jarvis ne koi action kiya jise manzoori chahiye (client/lead/
     # task banaya waghera) toh user ko batayein — "bata ke karna".
     approvals = data.get("approvals") or []
-    if approvals:
+    if approvals and "approval" not in reply.lower():
         note = (" Approval request bhej di gayi hai — Approvals Center "
                 "mein manzoori ka intezaar hai."
                 if (locale or "").startswith(("ur", "hi")) else

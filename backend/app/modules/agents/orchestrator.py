@@ -1081,6 +1081,101 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
     return None
 
 
+def _voice_instant_reply(steps: list[dict], language: str) -> str | None:
+    """1-second spoken reply for common queries — ZERO LLM calls.
+
+    Heuristic tools already fetched the data from the DB (milliseconds).
+    Hand-written templates in the target language format it instantly, so
+    the voice round trip lands in ~1s instead of 25-70s (CPU par local
+    LLM). Returns None for anything not covered — wahi normal model path
+    jaisa pehle chalta tha.
+    """
+    if language not in ("en", "roman_ur"):
+        return None
+    ok = [s for s in steps if s.get("status") in ("ok", "approval_required")]
+    if not ok or len(ok) != len(steps) or len(ok) != 1:
+        return None                      # error/denied/multi-step -> model path
+    s = ok[0]
+    name, r = s.get("tool"), s.get("result")
+    en = language == "en"
+
+    if s.get("status") == "approval_required":
+        return ("Done — I have sent the approval request; it is waiting in "
+                "the Approvals Center." if en else
+                "Ho gaya — approval request bhej di gayi hai, Approvals "
+                "Center mein manzoori ka intezaar hai.")
+
+    if name == "company_overview" and isinstance(r, dict):
+        tbs = r.get("tasks_by_status") or {}
+        tasks = ", ".join(f"{k} {v}" for k, v in list(tbs.items())[:4]) or "none"
+        if en:
+            return (f"Company: {r.get('members', 0)} members, "
+                    f"{r.get('departments', 0)} departments, "
+                    f"{r.get('open_leads', 0)} open leads, "
+                    f"{r.get('pending_approvals', 0)} pending approvals. "
+                    f"Tasks: {tasks}.")
+        return (f"Company mein {r.get('members', 0)} members, "
+                f"{r.get('departments', 0)} departments aur "
+                f"{r.get('open_leads', 0)} open leads hain; "
+                f"{r.get('pending_approvals', 0)} approvals pending hain. "
+                f"Tasks: {tasks}.")
+
+    if name == "list_tasks" and isinstance(r, list):
+        if not r:
+            return "There are no tasks right now." if en else "Abhi koi task nahi hai."
+        top = r[:3]
+        items = "; ".join(
+            f"{str(t.get('title', ''))[:40]} ({t.get('status', '')})"
+            for t in top)
+        tail = (f" and {len(r) - 3} more." if len(r) > 3 else ".")
+        return (f"{len(r)} tasks: {items}{tail}" if en
+                else f"{len(r)} tasks hain: {items}{tail}")
+
+    if name == "financial_summary" and isinstance(r, dict):
+        by = r.get("invoices_by_status") or {}
+        parts = ", ".join(f"{k} {v.get('count', 0)}"
+                          for k, v in list(by.items())[:4]) or "no invoices"
+        out = r.get("outstanding_total", 0)
+        return (f"Outstanding invoices: {out}. Counts: {parts}." if en
+                else f"Baaqi invoices {out} hain. Counts: {parts}.")
+
+    if name == "hr_summary" and isinstance(r, dict):
+        by = r.get("employees_by_status") or {}
+        total = sum(by.values())
+        active = by.get("active", 0)
+        pend = r.get("pending_leave_requests", 0)
+        return (f"{total} employees ({active} active), {pend} pending leave requests."
+                if en else
+                f"{total} employees hain ({active} active), {pend} leave requests pending hain.")
+
+    if name == "crm_summary" and isinstance(r, dict):
+        leads = r.get("leads_by_status") or {}
+        deals = r.get("deals_by_stage") or {}
+        lparts = ", ".join(f"{k} {v}" for k, v in list(leads.items())[:4]) or "none"
+        lt = sum(leads.values())
+        dt = sum(v.get("count", 0) for v in deals.values() if isinstance(v, dict))
+        return (f"{lt} leads ({lparts}), {dt} deals." if en
+                else f"{lt} leads hain ({lparts}), {dt} deals.")
+
+    if name == "list_invoices" and isinstance(r, list):
+        if not r:
+            return "No invoices found." if en else "Koi invoice nahi mila."
+        items = ", ".join(
+            f"{i.get('number', '')} {i.get('status', '')} {i.get('total', '')}"
+            for i in r[:3])
+        return (f"{len(r)} invoices: {items}." if en
+                else f"{len(r)} invoices hain: {items}.")
+
+    if name == "list_employees" and isinstance(r, list):
+        if not r:
+            return "No employee records found." if en else "Koi employee record nahi mila."
+        names = ", ".join(str(i.get("name", "")) for i in r[:3])
+        return (f"{len(r)} employees: {names}." if en
+                else f"{len(r)} employees: {names}.")
+
+    return None
+
+
 # ------------------------------------------------------------------ main loop
 @dataclass
 class RunResult:
@@ -1176,6 +1271,11 @@ async def run_agent(
         )
 
     language = detect_language(goal)
+    if voice and language == "ur":
+        # Windows SAPI Urdu script nahi bol sakta — spoken reply hamesha
+        # Roman Urdu me (English letters), warna jawab toh aata par awaz
+        # gibberish hoti.
+        language = "roman_ur"
     spec = SPECIALISTS.get(agent_name or "") or route_agent(goal)
 
     ctx = ToolContext(db=db, org_id=org_id, user_id=user_id, role=role)
@@ -1379,10 +1479,16 @@ async def run_agent(
     # 5. synthesize final report (model if available, else deterministic report)
     final_text = ""
     answered_by_model = False
+    # 1-second voice path: heuristic tools already fetched the data from
+    # the DB — target-language templates answer instantly with ZERO LLM
+    # calls (25-70s bach jaate hain). Covered: overview, tasks, finance,
+    # HR, CRM, invoices, employees + approval-required actions.
+    if voice and executed_results:
+        final_text = _voice_instant_reply(steps, language) or ""
     # spec_result may be None on the heuristic-first path (the tool came
     # from the local rules, no planning call was made) — the answer call
     # must still run, it only needs the tool results.
-    if executed_results and (spec_result is None or not spec_result.fallback):
+    if not final_text and executed_results and (spec_result is None or not spec_result.fallback):
         if generation_language == "en" and language != "en":
             # answer in English; step 5b translates to the target language.
             # (2026-12-09 tried answering directly in Roman Urdu to save
