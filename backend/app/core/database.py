@@ -82,6 +82,53 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_patch_missing_columns)
+
+
+def _patch_missing_columns(sync_conn) -> None:
+    """Dev SQLite: `create_all` naye columns ADD nahi karta — yahan patch hota hai.
+
+    Production yahan se pehle hi Alembic head check kar ke return kar chuka
+    hota hai, isliye ye sirf dev/test DB par chalta hai. Har missing column
+    ek `ALTER TABLE ... ADD COLUMN` hai — idempotent (maujood chhod deta hai).
+    """
+    import logging
+
+    from sqlalchemy import inspect
+
+    logger = logging.getLogger(__name__)
+    inspector = inspect(sync_conn)
+    have_tables = set(inspector.get_table_names())
+
+    for table in Base.metadata.sorted_tables:
+        if table.name not in have_tables:
+            continue
+        have_cols = {c["name"] for c in inspector.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in have_cols:
+                continue
+            col_type = col.type.compile(dialect=sync_conn.dialect)
+            ddl = f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col_type}'
+            try:
+                if not col.nullable and col.server_default is None:
+                    # NOT NULL without server default — SQLite purani rows par
+                    # fail karega. Python-side default wale columns theek hain
+                    # (ORM har naye row me value deta hai); warna chhod do.
+                    arg = getattr(col.default, "arg", None)
+                    if isinstance(arg, (str, int, float, bool)):
+                        lit = f"'{arg}'" if isinstance(arg, str) else str(arg)
+                        ddl += f" DEFAULT {lit}"
+                    else:
+                        logger.warning(
+                            "skipping NOT NULL column %s.%s (no default)",
+                            table.name, col.name,
+                        )
+                        continue
+                sync_conn.exec_driver_sql(ddl)
+                logger.info("schema patch: added %s.%s", table.name, col.name)
+            except Exception as exc:  # noqa: BLE001 — ek column ka fail startup na roke
+                logger.warning("schema patch failed for %s.%s: %s",
+                               table.name, col.name, exc)
 
 
 async def close_db() -> None:

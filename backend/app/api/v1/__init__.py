@@ -14,6 +14,7 @@ from app.api.v1 import (
     integrations,
     inventory,
     orgs,
+    outreach,
     security,
     social,
     tasks,
@@ -37,3 +38,4 @@ api_router.include_router(integrations.router)
 api_router.include_router(security.router)
 api_router.include_router(video.router)
 api_router.include_router(social.router)
+api_router.include_router(outreach.router)

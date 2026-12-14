@@ -1,7 +1,18 @@
-"""Language detection for English / Urdu (script) / Roman Urdu."""
+"""Language detection for English / Urdu (script) / Roman Urdu.
+
+Saath me **language safety net** bhi yahin hai: generated text usi zubaan
+me honi chahiye jo mangi gayi. Chhote local models (qwen2.5:3b) aksar
+Roman Urdu ki jagah Urdu/Arabic script ya English likh dete hain — wahi
+checks + rewrite pass jo agent runs me chalta hai
+(`orchestrator._answer_in_wrong_language` / `_rewrite_messages`) yahan
+reused hote hain — ek hi jagah logic, kahin bhi duplicate nahi.
+"""
 from __future__ import annotations
 
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 # Urdu script range
 _URDU_CHARS = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
@@ -58,3 +69,62 @@ def locale_label(locale: str) -> str:
         "ur": "اردو",
         "roman_ur": "Roman Urdu",
     }.get(locale, locale)
+
+
+# ------------------------------------------------------- safety net (gen)
+
+def needs_language_fix(text: str, language: str) -> bool:
+    """True = text requested zubaan me nahi hai (rewrite/fallback zaroori)."""
+    if not text or language not in ("roman_ur", "ur", "en"):
+        return False
+    # Lazy import — orchestrator heavy hai aur social/outreach se circular
+    # ho sakta hai; call time par app fully loaded hota hai.
+    from app.modules.agents.orchestrator import (
+        _answer_in_wrong_language,
+        _has_urdu_script,
+    )
+
+    if language == "en":
+        # English me Urdu/Arabic script = galat (Persian bhi U+0600 range me).
+        return _has_urdu_script(text)
+    return _answer_in_wrong_language(text, language)
+
+
+async def ensure_language(text: str, language: str, *,
+                          max_tokens: int = 400) -> str | None:
+    """Text ko requested zubaan me rewrite karo; None = fix nahi ho saka.
+
+    Caller decides: None par template fallback ya original — yahan kabhi
+    fake/partial text wapas nahi milta.
+    """
+    if language == "en":
+        # _rewrite_messages sirf Roman Urdu/Urdu targets banata hai (uske
+        # system prompts "ROMAN URDU" hardcode karte hain). English request
+        # par Urdu script aaya to seedha None -> caller template fallback
+        # use karega (jo proper English hai) — Roman Urdu wapas likhwana
+        # yahan galat hoga.
+        return None
+
+    from app.modules.agents.orchestrator import (
+        _answer_in_wrong_language,
+        _language_target,
+        _rewrite_messages,
+    )
+    from app.modules.ai.providers import complete_with_fallback
+
+    label, _ = _language_target(language)
+    try:
+        fix = await complete_with_fallback(
+            _rewrite_messages(text, label, language),
+            temperature=0.0, max_tokens=max_tokens, timeout=120.0,
+        )
+        out = (fix.text or "").strip()
+        logger.info("language rewrite (%s, %s): %r", language, fix.model,
+                    out[:300])
+        if not out or fix.fallback:
+            return None
+        if not _answer_in_wrong_language(out, language):
+            return out
+    except Exception as exc:  # noqa: BLE001 — fix fail = original/fallback
+        logger.warning("language rewrite failed: %s", exc)
+    return None

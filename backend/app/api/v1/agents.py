@@ -192,7 +192,10 @@ async def _execute_approved(ctx: CurrentUser, db, approval: Approval) -> str | N
         return "queued_for_desktop_agent"
 
     if approval.action == "social_publish":
-        # Approved social post → publish NOW (caption + hashtags go out).
+        # Approved social post → publish NOW (caption + hashtags go out) —
+        # unless a future schedule is set: then the scheduler publishes it.
+        from datetime import datetime as _dt, timezone as _tz
+
         from app.models.social import SocialPost
         from app.modules.social import publish_and_store
 
@@ -201,6 +204,12 @@ async def _execute_approved(ctx: CurrentUser, db, approval: Approval) -> str | N
             return "social_post_missing"
         if post.status == "published":
             return "social_already_published"
+        if post.publish_at:
+            pa = (post.publish_at if post.publish_at.tzinfo
+                  else post.publish_at.replace(tzinfo=_tz.utc))
+            if pa > _dt.now(_tz.utc):
+                post.status = "approved"   # waiting for its scheduled time
+                return f"social_scheduled ({pa.isoformat()})"
         out = await publish_and_store(db, post)
         detail = ", ".join(
             f"{p}={r.get('status')}" for p, r in (out["results"] or {}).items()

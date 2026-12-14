@@ -43,7 +43,33 @@ Jarvis caption + hashtags likhega aur bolega: *"Post ka draft taiyar hai —
 caption aur hashtags ke saath. Approvals Center me manzoori ka intezaar
 hai."* Manzoori ke baad publish apne aap.
 
+## Content scheduler (auto-publish)
+
+Create karte waqt **Schedule** (datetime-local) field bharo:
+
+1. Post `pending_approval` hoti hai — approval ke bagair scheduler bhi
+   kuch nahi karega.
+2. Approve karte hi post `approved` ho jati hai aur **us waqt ka intezaar**
+   karti hai (`social_scheduled` jawab ke saath — foran publish nahi hoti).
+3. Scheduler har minute `publish_at` cross karte hi approved posts publish
+   karta hai — **emergency stop** active ho to skip (workflows jaisi hi
+   honesty rule).
+4. Schedule khali = purana behavior: approval ke baad foran publish.
+
+## Analytics (asli numbers, koi estimate nahi)
+
+- Published post card par **Metrics** button → platform API se live
+  likes/comments/retweets/impessions aate hain.
+- `/social/analytics` → stored metrics ka aggregate (totals per platform).
+- Honest statuses: Facebook/X → keys ke bina `not_configured`; Instagram →
+  `not_configured` (insights scope alag chahiye); LinkedIn →
+  `not_supported` (Community Metrics API integrated nahi).
+- Numbers kabhi invent nahi hote — `fetched_at` ke saath store hote hain.
+
 ## Tests
 
-`backend/tests/test_social.py` — 18 tests (caption parsing, honest status,
-create → approve → publish, rejection, regenerate, platform hints).
+`backend/tests/test_social.py` + `backend/tests/test_grow.py` — 18 social
+tests (caption parsing, honest status, create → approve → publish,
+rejection, regenerate, platform hints) + scheduler/analytics tests
+(publish_at roundtrip, approval ke baad wait, sirf due + approved post
+publish hoti hai, metrics honesty).

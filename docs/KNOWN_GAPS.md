@@ -313,7 +313,11 @@ message likho"*.
 | 16 | LinkedIn job auto-fetch + auto-apply | 🟡 Draft works from pasted text; no free LinkedIn API |
 | 17 | Remote MCP tool servers | 🟡 HTTPS Streamable HTTP, per-server tool allowlist and approval per call; stdio/OAuth/prompts/resources pending |
 | 18 | Video Automation → YouTube | 🟡 Full local pipeline (script→TTS→slides→MP4+SRT) tested; YouTube upload needs Google OAuth creds |
-| 19 | Social Media posting (FB/IG/X/LinkedIn) | 🟡 Full flow built+tested (AI caption+hashtags → approval → publish, 4 platforms); live publish needs Meta/X/LinkedIn credentials in `.env` |
+| 19 | Voice listener hardening (wake/audio dump) | 🟡 Built+tested; live mic diagnosis pending user test |
+| 20 | Social Media posting (FB/IG/X/LinkedIn) | 🟡 Full flow built+tested (AI caption+hashtags → approval → publish, 4 platforms); live publish needs Meta/X/LinkedIn credentials in `.env` |
+| 21 | Content scheduler (auto-publish) | 🟢 Approved + due post khud publish; emergency-stop honored; tested |
+| 22 | Social analytics | 🟡 FB/X real metrics; IG/LI scopes pending; no weekly report yet |
+| 23 | Client Finder + Outreach | 🟡 Flow complete+tested; Places/Hunter/SMTP keys pending; follow-up = reminder task only |
 
 **Sab se zaroori 3 cheezein** (agar aage badhana ho):
 1. **Bada Ollama model** (`ollama pull qwen2.5:3b`) → AI jawab behtar ho jayega (#6).
@@ -431,7 +435,66 @@ Voice se: *"facebook post banao …"* → draft + approval note.
   topic ke hisaab se AI se popular-style banaye jate hain.
 - Instagram ke liye **public image URL zaroori** hai (Graph API text-only
   post support nahi karta); image upload/hosting feature nahi.
-- Scheduled post (baad me publish) nahi — sirf manual trigger + approval.
+- ~~Scheduled post nahi~~ → **ab bana hai** (#21).
 
 **Setup:** `docs/SOCIAL_MEDIA.md` — Meta developer app / X developer
 portal se keys lekar `.env` mein daalein aur backend restart karein.
+
+---
+
+## 21. 🟢 Content scheduler — approved post khud publish hoti hai
+
+**Kya hai:** Create karte waqt **Schedule** (`publish_at`) daalo. Flow:
+post `pending_approval` → approval ke baad `approved` (abhi publish nahi
+hoti, `social_scheduled` jawab ke saath) → scheduler har minute due posts
+publish karta hai. **Emergency stop** active ho to scheduled publish bhi
+skip (workflows jaisi honesty). Sirf **approved + due** post publish hoti
+hai — pending ya future post ko scheduler chhuta nahi (tests verify).
+
+**Kya nahi hai:**
+- Schedule sirf create-time par set hota hai — **baad me edit/reschedule
+  button nahi** (regenerate caption se schedule rehta hai).
+- Timezone server-local hai (Windows local time) — UTC me sochna padega.
+- Ek post ke multiple slots (recurring daily post) nahi — har baar naya
+  draft banayein.
+
+---
+
+## 22. 🟡 Social analytics — FB/X real metrics; Instagram/LinkedIn limited
+
+**Kya hai:** Published post par **Metrics** button → platform APIs se asli
+likes/comments/retweets/impressions (`fetched_at` ke saath store) +
+`/social/analytics` totals. Numbers kabhi estimate nahi hote.
+
+**Kya nahi hai:**
+- **Instagram** → `not_configured`: Graph API insights ke liye alag
+  permission scope chahiye (abhi integrated nahi).
+- **LinkedIn** → `not_supported`: member post stats sirf Community Metrics
+  API se milte hain (org admin scope) — integrated nahi.
+- Scheduled/organic **reach, profile visits, link clicks** nahi (platform
+  APIs unhe alag endpoints dete hain — baad me).
+- Weekly auto email report nahi — dashboard totals hi hain.
+
+---
+
+## 23. 🟡 Client Finder + Outreach — flow complete, keys pending
+
+**Kya hai:** Dashboard → *Client Finder* + API + agent/voice tool
+`find_clients`. Flow: search (Google Places free-text / Hunter domain) →
+CRM **Leads** import (email-dedup) → **AI proposal** (English/Roman Urdu,
+template fallback) → **edit** → `send_email` **approval** → SMTP send →
+**follow-up reminder task** (1-14 din). Keys ke bagair search honest
+`not_configured` — fake leads kabhi nahi (tests verify).
+
+**Kya nahi hai:**
+- **Keys pending:** `GOOGLE_PLACES_API_KEY`, `HUNTER_API_KEY` `.env` mein
+  nahi (SMTP bhi #5 ke saath). Abhi sirf **manual CRM leads** par poora
+  flow chalta hai.
+- Places **email nahi deta** — sirf business details; email ke liye
+  domain+Hunter ya manual entry.
+- **Auto follow-up email nahi** — abhi reminder *task* banta hai; khud
+  dobara bhejna padta hai (workflow-based auto-reply baad me).
+- Email **open/click tracking** nahi; bounce handling nahi.
+- LinkedIn/Twitter **DM outreach** nahi — sirf email.
+
+**Setup:** `docs/OUTREACH.md`.

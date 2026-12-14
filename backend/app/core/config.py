@@ -83,6 +83,10 @@ class Settings(BaseSettings):
     linkedin_access_token: str = ""        # OAuth2 token (w_member_social)
     linkedin_author_urn: str = ""          # urn:li:person:... (auto if empty)
 
+    # ----- Client finder (outreach) -----
+    hunter_api_key: str = ""               # hunter.io — 50 free searches/mo
+    google_places_api_key: str = ""        # Google Places — free monthly credit
+
     # ----- Desktop agent -----
     desktop_agent_token: str = ""
     computer_use_enabled: bool = False

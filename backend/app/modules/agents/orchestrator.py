@@ -70,7 +70,8 @@ SPECIALISTS: dict[str, AgentSpec] = {
             "Reply in the user's language (English, Urdu script, or Roman Urdu)."
         ),
         tools=("company_overview", "list_tasks", "create_task", "record_memory",
-               "draft_job_reply", "draft_followup", "create_social_post"),
+               "draft_job_reply", "draft_followup", "create_social_post",
+               "find_clients"),
     ),
     "research": AgentSpec(
         name="research",
@@ -86,8 +87,9 @@ SPECIALISTS: dict[str, AgentSpec] = {
         display_name="Business Agent",
         description="Projects, tasks, workflows and operations.",
         system_prompt="You are a business operations agent. Keep tasks specific, assigned and time-bound.",
-        triggers=("project", "task", "workflow", "plan", "kaam", "assignment"),
-        tools=("list_tasks", "create_task", "list_projects"),
+        triggers=("project", "task", "workflow", "plan", "kaam", "assignment",
+                  "client", "clients", "leads", "outreach"),
+        tools=("list_tasks", "create_task", "list_projects", "find_clients"),
     ),
     "finance": AgentSpec(
         name="finance",
@@ -384,6 +386,24 @@ async def t_create_social_post(ctx: ToolContext, topic: str,
         "note": "Post draft saved — waiting for approval in the Approvals "
                 "Center; publishing happens automatically after approval.",
     }
+
+
+@tool(
+    "find_clients",
+    "Find potential client businesses for a market query (name, phone, "
+    "website, email when available). Uses Google Places + Hunter.io — "
+    "reports not_configured honestly when keys are missing.",
+    _obj({
+        "query": {"type": "string", "description": "market/niche, or a domain like example.com"},
+        "location": {"type": "string", "description": "city/area (optional)"},
+    }, ["query"]),
+    risk="safe",
+)
+async def t_find_clients(ctx: ToolContext, query: str,
+                         location: str = "") -> dict:
+    from app.modules.outreach import find_clients
+
+    return await find_clients(query, location, limit=5)
 
 
 @tool(
@@ -1078,6 +1098,16 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
                 plats.append("linkedin")
             return "create_social_post", {"topic": goal,
                                           "platforms": plats or ["facebook"]}
+
+    # Client finder — explicit "find clients/leads" wording.
+    if any(t in g for t in ("find client", "client dhundho", "clients dhundho",
+                            "lead dhundho", "leads dhundho", "client find",
+                            "prospects dhundho", "clients find")):
+        if "find_clients" in TOOLS:
+            m = re.sub(
+                r"^(find|client|clients|lead|leads|prospects|dhundho|me|for|ke|liye|"
+                r"\s)+", "", goal, flags=re.I).strip()
+            return "find_clients", {"query": m or goal, "location": ""}
 
     # Job application: the goal IS the context (a pasted post or a URL).
     if any(t in g for t in ("apply for", "apply to", "job application",

@@ -101,6 +101,11 @@ export const STATUS_COLORS: Record<string, string> = {
   failed: "bg-red-500/15 text-red-300 border-red-500/40",
   stopped: "bg-red-500/15 text-red-300 border-red-500/40",
   blocked_approval: "bg-amber-500/15 text-amber-300 border-amber-500/40",
+  // analytics / misc
+  info: "bg-sky-500/15 text-sky-300 border-sky-500/40",
+  ok: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+  not_supported: "bg-slate-500/15 text-slate-400 border-slate-500/40",
+  scheduled: "bg-sky-500/15 text-sky-300 border-sky-500/40",
 };
 
 export function statusClass(status: string): string {

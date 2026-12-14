@@ -33,6 +33,8 @@ class CreatePostIn(BaseModel):
     language: str = Field(default="en")
     caption: str | None = Field(default=None, max_length=2000)
     image_url: str | None = Field(default=None, max_length=1000)
+    publish_at: str | None = Field(
+        default=None, description="ISO datetime — approved post publishes then")
 
 
 def _post_dict(p: SocialPost) -> dict:
@@ -44,6 +46,7 @@ def _post_dict(p: SocialPost) -> dict:
         "status": p.status, "approval_id": p.approval_id,
         "approval_status": approval_status,
         "results": p.results or {}, "error": p.error,
+        "publish_at": p.publish_at.isoformat() if p.publish_at else None,
         "created_at": p.created_at.isoformat() if p.created_at else None,
         "published_at": p.published_at.isoformat() if p.published_at else None,
     }
@@ -70,6 +73,15 @@ async def create_post(body: CreatePostIn, ctx: CreateDep, db: DbSession) -> dict
     from app.modules.agents.orchestrator import ToolContext
     from app.modules.social import create_post_with_approval
 
+    when = None
+    if body.publish_at:
+        from datetime import datetime
+
+        try:
+            when = datetime.fromisoformat(body.publish_at.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValidationFailed("publish_at ISO datetime hona chahiye.")
+
     tctx = ToolContext(db=db, org_id=ctx.org_id, user_id=ctx.user_id, role=ctx.role)
     post, approval, src = await create_post_with_approval(
         tctx,
@@ -78,6 +90,7 @@ async def create_post(body: CreatePostIn, ctx: CreateDep, db: DbSession) -> dict
         language=body.language,
         caption=body.caption,
         image_url=body.image_url,
+        publish_at=when,
     )
     await record_audit(
         db, organization_id=ctx.org_id, action="social.create",
@@ -178,3 +191,60 @@ async def publish(post_id: str, ctx: PublishDep, db: DbSession) -> dict:
     await db.commit()
     await db.refresh(p)
     return _post_dict(p)
+
+
+@router.post("/posts/{post_id}/analytics")
+async def post_analytics(post_id: str, ctx: CreateDep, db: DbSession) -> dict:
+    """Fetch live engagement metrics for a published post (platform APIs)."""
+    p = await db.scalar(select(SocialPost).where(
+        SocialPost.id == post_id,
+        SocialPost.organization_id == ctx.org_id,
+    ))
+    if not p:
+        raise NotFound("Social post")
+    if p.status != "published":
+        raise Conflict("Sirf published post ki metrics hoti hain.")
+    from app.modules.social import collect_analytics
+
+    metrics = await collect_analytics(p)
+    await record_audit(
+        db, organization_id=ctx.org_id, action="social.analytics",
+        actor_user_id=ctx.user_id, entity="social_post", entity_id=p.id,
+        detail={k: v.get("status") for k, v in metrics.items()},
+    )
+    await db.commit()
+    await db.refresh(p)
+    return {"post_id": p.id, "metrics": metrics, "post": _post_dict(p)}
+
+
+@router.get("/analytics")
+async def analytics_summary(ctx: CreateDep, db: DbSession) -> dict:
+    """Aggregate of STORED metrics — no network, honest totals."""
+    rows = (await db.scalars(
+        select(SocialPost).where(
+            SocialPost.organization_id == ctx.org_id,
+            SocialPost.status == "published",
+        )
+    )).all()
+    totals: dict[str, dict] = {}
+    posts_with_metrics = 0
+    for p in rows:
+        has_metrics = False
+        for platform, res in (p.results or {}).items():
+            m = (res or {}).get("metrics")
+            if not m or m.get("status") != "ok":
+                continue
+            has_metrics = True
+            t = totals.setdefault(platform, {
+                "posts": 0, "likes": 0, "comments": 0, "retweets": 0,
+                "replies": 0, "impressions": 0,
+            })
+            t["posts"] += 1
+            for key in ("likes", "comments", "retweets", "replies",
+                        "impressions"):
+                t[key] += int(m.get(key) or 0)
+        if has_metrics:
+            posts_with_metrics += 1
+    return {"published_posts": len(rows),
+            "posts_with_metrics": posts_with_metrics,
+            "totals": totals}

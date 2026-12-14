@@ -36,8 +36,29 @@ type SocialPost = {
   approval_status: string | null;
   results: Record<string, { status: string; detail?: string; url?: string }>;
   error: string | null;
+  publish_at: string | null;
   created_at: string | null;
   published_at: string | null;
+};
+
+type MetricsMap = Record<
+  string,
+  {
+    status: string;
+    detail?: string;
+    likes?: number;
+    comments?: number;
+    retweets?: number;
+    replies?: number;
+    impressions?: number;
+    fetched_at?: string;
+  }
+>;
+
+type AnalyticsSummary = {
+  published_posts: number;
+  posts_with_metrics: number;
+  totals: Record<string, Record<string, number>>;
 };
 
 const PLATFORM_NAMES: Record<string, string> = {
@@ -69,8 +90,13 @@ export default function SocialPage() {
   const [imageUrl, setImageUrl] = useState("");
   const [language, setLanguage] = useState("roman_ur");
   const [chosen, setChosen] = useState<string[]>(["facebook"]);
+  const [publishAt, setPublishAt] = useState(""); // datetime-local, empty = abhi
   const [busy, setBusy] = useState(false);
   const [actingId, setActingId] = useState<string | null>(null);
+
+  // analytics
+  const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
+  const [metrics, setMetrics] = useState<Record<string, MetricsMap>>({});
 
   const load = useCallback(async () => {
     try {
@@ -92,10 +118,19 @@ export default function SocialPage() {
     }
   }, []);
 
+  const loadSummary = useCallback(async () => {
+    try {
+      setSummary(await api<AnalyticsSummary>("/social/analytics"));
+    } catch {
+      /* summary is non-critical */
+    }
+  }, []);
+
   useEffect(() => {
     void load();
     void loadPlatforms();
-  }, [load, loadPlatforms]);
+    void loadSummary();
+  }, [load, loadPlatforms, loadSummary]);
 
   function togglePlatform(p: string) {
     setChosen((cs) => (cs.includes(p) ? cs.filter((x) => x !== p) : [...cs, p]));
@@ -123,14 +158,20 @@ export default function SocialPage() {
           language,
           caption: caption.trim() || null,
           image_url: imageUrl.trim() || null,
+          publish_at: publishAt
+            ? new Date(publishAt).toISOString()
+            : null,
         },
       });
       setTopic("");
       setCaption("");
       setImageUrl("");
+      setPublishAt("");
       await load();
       setNotice(
-        "Post draft ban gaya (caption + hashtags) — approval ke baad publish hoga.",
+        publishAt
+          ? "Draft ban gaya + schedule set — approval ke baad us waqt khud publish hoga."
+          : "Post draft ban gaya (caption + hashtags) — approval ke baad publish hoga.",
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Create failed");
@@ -168,6 +209,10 @@ export default function SocialPage() {
       const ex = res.executed || "";
       if (ex.includes("social_published")) {
         setNotice("Approved + publish ho gaya!");
+      } else if (ex.includes("social_scheduled")) {
+        setNotice(
+          "Approved — ab post apne schedule ka intezaar kar rahi hai; time aane par khud publish hogi.",
+        );
       } else if (ex.includes("social_not_configured")) {
         setNotice(
           "Approved, par platform credentials nahi milne — .env me setup karein (upar hint dekhein).",
@@ -195,6 +240,29 @@ export default function SocialPage() {
       setNotice("Publish command chala — result card me dekhein.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Publish failed");
+    } finally {
+      setActingId(null);
+    }
+  }
+
+  async function fetchMetrics(post: SocialPost) {
+    setActingId(post.id);
+    setError("");
+    try {
+      const res = await api<{ metrics: MetricsMap }>(
+        `/social/posts/${post.id}/analytics`,
+        { method: "POST" },
+      );
+      setMetrics((m) => ({ ...m, [post.id]: res.metrics }));
+      void loadSummary();
+      const entries = Object.entries(res.metrics);
+      if (entries.length === 0) {
+        setNotice("Is post ki kisi platform par asli metrics nahi mili.");
+      } else {
+        setNotice("Platform APIs se live metrics aa gaye.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Metrics failed");
     } finally {
       setActingId(null);
     }
@@ -267,6 +335,42 @@ export default function SocialPage() {
         )}
       </Card>
 
+      {/* analytics summary — stored metrics only, honest totals */}
+      {summary && summary.published_posts > 0 && (
+        <Card className="mb-5">
+          <div className="mb-2 font-semibold text-white">Analytics</div>
+          <div className="flex flex-wrap gap-3 text-sm text-jx-muted">
+            <span>Published posts: {summary.published_posts}</span>
+            <span>Jinke paas metrics: {summary.posts_with_metrics}</span>
+          </div>
+          {Object.keys(summary.totals).length > 0 ? (
+            <div className="mt-3 flex flex-wrap gap-3">
+              {Object.entries(summary.totals).map(([p, t]) => (
+                <div
+                  key={p}
+                  className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs"
+                >
+                  <div className="mb-1 font-semibold text-white">
+                    {PLATFORM_NAMES[p] ?? p}
+                  </div>
+                  <div className="text-jx-muted">
+                    {t.posts} post · {t.likes} likes · {t.comments} comments
+                    {t.retweets ? ` · ${t.retweets} retweets` : ""}
+                    {t.impressions ? ` · ${t.impressions} impressions` : ""}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="mt-2 text-xs text-jx-muted">
+              Abhi tak kisi post ki metrics fetch nahi hui — published post par
+              &quot;Metrics&quot; button dabayein (platform APIs se asli numbers
+              aate hain, kuch bhi estimate nahi hota).
+            </p>
+          )}
+        </Card>
+      )}
+
       {/* create form */}
       {canCreate && (
         <Card className="mb-5">
@@ -308,6 +412,18 @@ export default function SocialPage() {
               onChange={(e) => setImageUrl(e.target.value)}
               placeholder="https://... (public image link)"
             />
+            <Input
+              label="Schedule (khali = approval ke baad foran publish)"
+              type="datetime-local"
+              value={publishAt}
+              onChange={(e) => setPublishAt(e.target.value)}
+            />
+            {publishAt && (
+              <p className="text-xs text-jx-muted">
+                Post approval ke baad is waqt khud publish hogi — scheduler har
+                minute check karta hai.
+              </p>
+            )}
             <div className="flex flex-wrap items-end gap-3">
               <Select
                 label="Language"
@@ -410,7 +526,37 @@ export default function SocialPage() {
                     <p className="mt-2 text-xs text-jx-muted">
                       created {fmtDateTime(post.created_at)}
                       {post.published_at && ` · published ${fmtDateTime(post.published_at)}`}
+                      {post.publish_at &&
+                        post.status !== "published" &&
+                        ` · scheduled ${fmtDateTime(post.publish_at)}`}
                     </p>
+
+                    {/* fetched metrics — only real platform numbers */}
+                    {metrics[post.id] && (
+                      <div className="mt-2 space-y-1">
+                        {Object.entries(metrics[post.id]).map(([p, m]) => (
+                          <div key={p} className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="text-jx-muted">
+                              {PLATFORM_NAMES[p] ?? p}:
+                            </span>
+                            <Badge status={m.status} />
+                            {m.status === "ok" ? (
+                              <span className="text-white/90">
+                                {m.likes ?? 0} likes · {m.comments ?? 0} comments
+                                {typeof m.retweets === "number" &&
+                                  ` · ${m.retweets} retweets`}
+                                {typeof m.replies === "number" &&
+                                  ` · ${m.replies} replies`}
+                                {typeof m.impressions === "number" &&
+                                  ` · ${m.impressions} impressions`}
+                              </span>
+                            ) : (
+                              <span className="text-jx-muted">{m.detail}</span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-shrink-0 flex-col gap-2">
@@ -438,6 +584,15 @@ export default function SocialPage() {
                         onClick={() => void publish(post)}
                       >
                         Publish / Retry
+                      </Button>
+                    )}
+                    {post.status === "published" && canCreate && (
+                      <Button
+                        variant="ghost"
+                        disabled={actingId === post.id}
+                        onClick={() => void fetchMetrics(post)}
+                      >
+                        Metrics
                       </Button>
                     )}
                   </div>

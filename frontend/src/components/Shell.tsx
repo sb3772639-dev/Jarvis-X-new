@@ -27,6 +27,7 @@ const NAV: NavItem[] = [
   { href: "/dashboard/documents", label: "Documents", icon: "📄", group: "Operations", perm: "doc.view" },
 
   { href: "/dashboard/crm", label: "CRM & Sales", icon: "◆", group: "Business", perm: "crm.view" },
+  { href: "/dashboard/outreach", label: "Client Finder", icon: "🎯", group: "Business", perm: "crm.view" },
   { href: "/dashboard/hr", label: "HR & Recruitment", icon: "👥", group: "Business", perm: "hr.view" },
   { href: "/dashboard/finance", label: "Finance", icon: "＄", group: "Business", perm: "finance.view" },
   { href: "/dashboard/inventory", label: "Inventory", icon: "▣", group: "Business", perm: "inventory.view" },

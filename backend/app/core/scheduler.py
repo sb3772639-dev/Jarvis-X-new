@@ -284,6 +284,14 @@ async def tick(now: datetime | None = None) -> int:
             finally:
                 _in_flight.discard(wf.id)
 
+    # Scheduled social posts whose publish time has arrived (approved only).
+    try:
+        from app.modules.social import publish_due_posts
+
+        started += await publish_due_posts()
+    except Exception:  # noqa: BLE001 — social publishing must not kill the loop
+        logger.exception("due social posts publish failed")
+
     return started
 
 

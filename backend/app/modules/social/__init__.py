@@ -92,6 +92,19 @@ async def generate_caption(topic: str, language: str = "en",
             caption = str(pkg.get("caption") or "").strip()
             hashtags = [str(h).lstrip("#").strip().lower()
                         for h in (pkg.get("hashtags") or []) if str(h).strip()]
+            # Language safety net — chhota model Roman Urdu ki jagah
+            # Urdu/Arabic script me caption likh sakta hai (live me hua).
+            from app.modules.ai.language import (
+                ensure_language,
+                needs_language_fix,
+            )
+
+            if caption and needs_language_fix(caption, language):
+                fixed = await ensure_language(caption, language)
+                caption = fixed or ""     # fix nahi hua -> template fallback
+            if language in ("roman_ur", "en"):
+                # Roman Urdu/English hashtags sirf English letters me.
+                hashtags = [h for h in hashtags if h.isascii()]
             if caption and hashtags:
                 return {"caption": caption[:1000], "hashtags": hashtags[:8],
                         "generated_by": result.provider}
@@ -320,7 +333,8 @@ async def publish_and_store(db, post) -> dict:
 async def create_post_with_approval(ctx, *, topic: str, platforms: list[str],
                                     language: str = "en",
                                     caption: str | None = None,
-                                    image_url: str | None = None):
+                                    image_url: str | None = None,
+                                    publish_at=None):
     """AI caption (if none given) → SocialPost(pending) + Approval.
 
     Shared by the HTTP API and the agent/voice tool — one flow.
@@ -351,6 +365,7 @@ async def create_post_with_approval(ctx, *, topic: str, platforms: list[str],
         hashtags=hashtags,
         image_url=(image_url or "").strip() or None,
         status="pending_approval",
+        publish_at=publish_at,
     )
     approval = await request_approval(
         ctx,
@@ -363,3 +378,131 @@ async def create_post_with_approval(ctx, *, topic: str, platforms: list[str],
     post.approval_id = approval.id
     ctx.db.add(post)
     return post, approval, src
+
+
+async def publish_due_posts(limit: int = 10) -> int:
+    """Scheduler hook — approved posts whose publish_at has arrived.
+
+    Emergency stop halts everything (same honesty rule as workflows).
+    Returns how many posts were pushed.
+    """
+    from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
+    from app.core.audit import record_audit
+    from app.core.database import SessionLocal
+    from app.models.social import SocialPost
+    from app.models.work import EmergencyStop
+
+    now = datetime.now(timezone.utc)
+    started = 0
+    async with SessionLocal() as db:
+        rows = (await db.scalars(
+            select(SocialPost).where(
+                SocialPost.status == "approved",
+                SocialPost.publish_at.isnot(None),
+                SocialPost.publish_at <= now,
+            ).order_by(SocialPost.publish_at.asc()).limit(limit)
+        )).all()
+        for post in rows:
+            stop = await db.get(EmergencyStop, post.organization_id)
+            if stop and stop.active:
+                logger.info("scheduled social publish skipped — emergency stop")
+                continue
+            try:
+                await publish_and_store(db, post)
+                await record_audit(
+                    db, organization_id=post.organization_id,
+                    action="social.publish_scheduled",
+                    actor_user_id=post.created_by,
+                    entity="social_post", entity_id=post.id,
+                    detail={"status": post.status, "results": post.results},
+                )
+                await db.commit()
+                started += 1
+                logger.info("scheduled social post %s -> %s", post.id, post.status)
+            except Exception:  # noqa: BLE001 — one bad post must not kill the loop
+                logger.exception("scheduled social publish failed: %s", post.id)
+                await db.rollback()
+    return started
+
+
+# ---------------------------------------------------------------- analytics
+
+async def fetch_metrics(platform: str, ref: str) -> dict:
+    """Engagement metrics for ONE published post — honest statuses.
+
+    ok | not_configured | not_supported | failed — numbers come from the
+    platform's own API; nothing is ever estimated or invented.
+    """
+    try:
+        if platform == "facebook":
+            if not (settings.facebook_page_id and settings.facebook_page_token):
+                return {"status": "not_configured",
+                        "detail": platform_status()["facebook"]["hint"]}
+            async with httpx.AsyncClient(timeout=15) as client:
+                r = await client.get(
+                    f"https://graph.facebook.com/v21.0/{ref}",
+                    params={"fields": "likes.summary(true),comments.summary(true)",
+                            "access_token": settings.facebook_page_token})
+            data = r.json()
+            if r.status_code != 200:
+                return {"status": "failed",
+                        "detail": str((data.get("error") or {}).get("message")
+                                      or r.text)[:300]}
+            likes = ((data.get("likes") or {}).get("summary") or {}).get(
+                "total_count", 0)
+            comments = ((data.get("comments") or {}).get("summary") or {}).get(
+                "total_count", 0)
+            return {"status": "ok", "likes": likes, "comments": comments}
+
+        if platform == "x":
+            if not settings.x_bearer_token:
+                return {"status": "not_configured",
+                        "detail": platform_status()["x"]["hint"]}
+            async with httpx.AsyncClient(timeout=15) as client:
+                r = await client.get(
+                    f"https://api.twitter.com/2/tweets/{ref}",
+                    params={"tweet.fields": "public_metrics"},
+                    headers={"Authorization":
+                             f"Bearer {settings.x_bearer_token}"})
+            data = r.json()
+            if r.status_code != 200 or "data" not in data:
+                return {"status": "failed", "detail": str(data)[:300]}
+            pm = data["data"].get("public_metrics") or {}
+            return {"status": "ok",
+                    "likes": pm.get("like_count", 0),
+                    "retweets": pm.get("retweet_count", 0),
+                    "replies": pm.get("reply_count", 0),
+                    "impressions": pm.get("impression_count", 0)}
+
+        if platform == "instagram":
+            return {"status": "not_configured",
+                    "detail": "Instagram insights ke liye extra Graph API "
+                              "permission chahiye (engagement metrics scope)."}
+        if platform == "linkedin":
+            return {"status": "not_supported",
+                    "detail": "LinkedIn member post stats sirf Community "
+                              "Metrics API se milte hain (org admin scope) — "
+                              "abhi integrated nahi."}
+        return {"status": "failed", "detail": f"unknown platform {platform}"}
+    except httpx.HTTPError as exc:
+        return {"status": "failed", "detail": f"unreachable: {exc}"}
+
+
+async def collect_analytics(post) -> dict:
+    """Fetch + store metrics for every platform this post went out on."""
+    out: dict[str, dict] = {}
+    for platform, res in (post.results or {}).items():
+        if res.get("status") != "published":
+            continue
+        ref = str(res.get("detail") or "")
+        if not ref:
+            continue
+        metrics = await fetch_metrics(platform, ref)
+        from datetime import datetime, timezone
+        metrics["fetched_at"] = datetime.now(timezone.utc).isoformat()
+        res["metrics"] = metrics
+        out[platform] = metrics
+    return out

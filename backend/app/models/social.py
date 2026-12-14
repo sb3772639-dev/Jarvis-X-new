@@ -43,6 +43,10 @@ class SocialPost(Base):
     # per-platform outcome: {"facebook": {"status": "published", ...}, ...}
     results: Mapped[dict] = mapped_column(JSON, default=dict)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Optional schedule: after approval, scheduler publishes at this time.
+    publish_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
