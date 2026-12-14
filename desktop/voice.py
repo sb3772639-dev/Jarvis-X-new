@@ -65,9 +65,9 @@ WAKE_MIN_RMS = 50.0
 # sure ho, toh 3.5s audio lo aur STT se pucho ke "jarvis" bola ya nahi
 # (live capture me STT ne "hi Jarvis WhatsApp on karo" 3 baar saaf suna).
 # Agar "jarvis" transcript me hai -> wake confirmed, bina model score ke.
-WAKE_SOFT_SCORE = 0.10
-WAKE_SOFT_RMS = 150.0
-SOFT_SECONDS = 3.5
+WAKE_SOFT_SCORE = 0.08    # room noise 0.03-0.05; user ke "hi jarvis" 0.13+
+WAKE_SOFT_RMS = 80.0
+SOFT_SECONDS = 4.0
 SOFT_COOLDOWN = 5.0     # background speech par STT ka na pegaalna
 WAKE_TEXT_PATTERNS = ("jarvis",
                       "\u062c\u0627\u0631\u0648",   # Urdu "jaro..."
@@ -273,16 +273,31 @@ def _score(scores, key: str) -> float:
         return 0.0
 
 
+def _strip_wake_phrase(text: str) -> str:
+    """Wake phrase hata kar sirf command wapas karo.
+
+    'hi Jarvis WhatsApp on kolo' -> 'WhatsApp on kolo'. Urdu-script wake
+    words ('\u062c\u0627\u0631\u0648...' / '\u062c\u0631\u0648...') bhi
+    handle hote hain kyunki STT ur-PK me Urdu script lauta sakta hai.
+    """
+    m = re.search(r"(jarvis|\u062c\u0627\u0631\u0648\w*|\u062c\u0631\u0648\w*)",
+                  text or "", flags=re.I)
+    if not m:
+        return (text or "").strip()
+    return text[m.end():].lstrip(" ,\u060c.!?\u061b-")
+
+
 def wait_for_wake(stream, model, rate: int, threshold: float,
                   patience: int, language: str = "en-US",
-                  ) -> tuple[bool, float, bytes]:
+                  ) -> tuple[bool, float, bytes, str, str]:
     """Block until the wake word is heard `patience` times.
 
-    Returns (detected, ambient_noise, pre_pcm). ``pre_pcm`` is the audio
-    captured by the soft STT-verified path (empty for a model-only wake):
-    it already contains the wake phrase and usually the command that
-    followed it, so the caller prepends it to record_command's prefix and
-    no audio is ever lost. The ambient floor is the median
+    Returns (detected, ambient_noise, pre_pcm, pre_text, pre_lang).
+    ``pre_pcm``/``pre_text`` come from the soft STT-verified path (empty
+    for a model-only wake): pre_pcm is the audio around the wake phrase
+    (prepended to record_command so no audio is lost), pre_text is the
+    command already transcribed WITH the wake phrase — when present the
+    caller skips recording and STT entirely. The ambient floor is the median
     RMS of the last ~48s of scanning â€” measured BEFORE the user starts
     their command, it can never be inflated by the command itself the
     way a post-wake calibration pass does (observed: calibration landed
@@ -308,7 +323,7 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
     zeros = 0
     stall_chunks = max(1, int(MIC_STALL_SECONDS * rate / CHUNK))
     log_every = max(1, int(5 * rate / CHUNK))
-    buf: deque[bytes] = deque(maxlen=max(1, int(2.0 * rate / CHUNK)))
+    buf: deque[bytes] = deque(maxlen=max(1, int(3.0 * rate / CHUNK)))
     soft_until = 0.0
     while True:
         pcm = stream.read(CHUNK, exception_on_overflow=False)
@@ -348,7 +363,7 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
             noise = (sorted(noise_floor)[len(noise_floor) // 2]
                      if noise_floor else 0.0)
             logger.info("wake accepted (ambient noise floor %.0f)", noise)
-            return True, noise, b""
+            return True, noise, b"", "", ""
         # --- soft wake: model unsure, but the speech is LOUD ----------
         if (score >= WAKE_SOFT_SCORE and audible >= WAKE_SOFT_RMS
                 and time.time() >= soft_until):
@@ -372,9 +387,12 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
             if any(p in low for p in WAKE_TEXT_PATTERNS):
                 noise = (sorted(noise_floor)[len(noise_floor) // 2]
                          if noise_floor else 0.0)
-                logger.info("soft wake accepted via STT (ambient noise floor %.0f)",
-                            noise)
-                return True, noise, audio
+                cmd = _strip_wake_phrase(heard)
+                if len(cmd) < 3:
+                    cmd = ""     # sirf wake-word bola: agla command record karo
+                logger.info("soft wake accepted via STT (ambient %.0f, cmd=%r)",
+                            noise, cmd)
+                return True, noise, audio, cmd, hlang
             # "jarvis" nahi suna -> background speech, scanning jaari rakho.
 
 
@@ -490,6 +508,32 @@ def transcribe(pcm: bytes, rate: int, language: str) -> tuple[str, str]:
 
 
 # -------------------------------------------------------------- the server
+def _save_wake_audio(pcm: bytes, rate: int, tag: str) -> None:
+    """Har wake ki audio WAV me dump — 'nothing understood' cases ko
+    baad me sun kar diagnose kiya ja sake (noise false-wake ya mic issue).
+    Sirf last 10 files rakhi jati hain.
+    """
+    try:
+        d = CONFIG_DIR / "wake_audio"
+        d.mkdir(parents=True, exist_ok=True)
+        import wave as _wave
+        path = d / f"wake_{time.strftime('%Y%m%d_%H%M%S')}_{tag}.wav"
+        with _wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(pcm)
+        old = sorted(d.glob("wake_*.wav"))
+        for f in old[:-10]:
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        logger.info("wake audio saved: %s (%.1fs)", path.name, len(pcm) / (2 * rate))
+    except Exception as exc:  # noqa: BLE001 — debug dump must never break the loop
+        logger.warning("could not save wake audio: %s", exc)
+
+
 # ------------------------------------------------- local fast path (0 sec)
 # Commands the desktop listener can answer or execute ITSELF: app kholna,
 # URL kholna, chitchat. Backend LLM ko is CPU par 25-70s lagte hain — yeh
@@ -716,7 +760,7 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
     try:
         while True:
             try:
-                detected, noise, pre_pcm = wait_for_wake(
+                detected, noise, pre_pcm, pre_text, pre_lang = wait_for_wake(
                     stream, model, rate, threshold, patience, language)
                 if not detected:
                     break
@@ -731,7 +775,10 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                 pcm, speech_s = record_command(
                     stream, rate, noise=noise,
                     prefix=pre_pcm + wake_tail + ringdown,
-                    max_seconds=max_seconds)
+                    # Agar command wake-phrase ke saath hi mil chuki hai toh
+                    # 8s wait ki zaroorat nahi — waise bhi STT skip hoga.
+                    max_seconds=0.01 if pre_text else max_seconds)
+                _save_wake_audio(pcm, rate, "pre" if pre_text else "cmd")
                 if speech_s < 0.8 and not pre_pcm:
                     # Echo tail / noise, not a command â€” don't waste a
                     # network round trip where Google hallucinates junk.
@@ -741,7 +788,13 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                         break
                     continue
                 try:
-                    text, used_lang = transcribe(pcm, rate, language)
+                    if pre_text:
+                        # Command wake ke saath hi aayi — soft path ka STT
+                        # dobara mat karao (Google call + 2-5s bachao).
+                        text, used_lang = pre_text, pre_lang
+                        logger.info("command came with the wake phrase")
+                    else:
+                        text, used_lang = transcribe(pcm, rate, language)
                 except RuntimeError as exc:
                     logger.error("%s", exc)
                     speak("My speech service is unavailable right now.")
