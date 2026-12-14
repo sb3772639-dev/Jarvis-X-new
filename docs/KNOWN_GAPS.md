@@ -313,7 +313,7 @@ message likho"*.
 | 16 | LinkedIn job auto-fetch + auto-apply | 🟡 Draft works from pasted text; no free LinkedIn API |
 | 17 | Remote MCP tool servers | 🟡 HTTPS Streamable HTTP, per-server tool allowlist and approval per call; stdio/OAuth/prompts/resources pending |
 | 18 | Video Automation → YouTube | 🟡 Full local pipeline (script→TTS→slides→MP4+SRT) tested; YouTube upload needs Google OAuth creds |
-| 19 | Social Media posting (FB/IG/X) | 🟡 Full flow built+tested (AI caption+hashtags → approval → publish); live publish needs Meta/X credentials in `.env` |
+| 19 | Social Media posting (FB/IG/X/LinkedIn) | 🟡 Full flow built+tested (AI caption+hashtags → approval → publish, 4 platforms); live publish needs Meta/X/LinkedIn credentials in `.env` |
 
 **Sab se zaroori 3 cheezein** (agar aage badhana ho):
 1. **Bada Ollama model** (`ollama pull qwen2.5:3b`) → AI jawab behtar ho jayega (#6).
@@ -415,16 +415,18 @@ pa raha" bugs the — sab fixed:
 **Kya hai:** Dashboard → *Social Media* page + API + agent/voice tool
 `create_social_post`. Flow: topic → **AI caption + 8 trending-style
 hashtags** (local Ollama, template fallback agar LLM down) → **approval
-(`social_publish`, 48h expiry)** → publish. Approval hook khud publish
-karta hai; "Publish / Retry" button se dobara bhi chal sakta hai.
+(`social_publish`, 48h expiry)** → publish to **Facebook / Instagram /
+X / LinkedIn**. Approval hook khud publish karta hai; "Publish / Retry"
+button se dobara bhi chal sakta hai.
 Permissions: `social.create` (employee+), `social.publish` (manager+).
 Voice se: *"facebook post banao …"* → draft + approval note.
 
 **Kya nahi hai:**
 - **Live publish abhi nahi chala** — `FACEBOOK_PAGE_ID/TOKEN`,
-  `INSTAGRAM_USER_ID/TOKEN`, `X_BEARER_TOKEN` `.env` mein nahi hain.
-  Credentials ke baghar post honest `not_configured` rehti hai (jo test
-  bhi verify karta hai) — fake "published" kabhi nahi dikhta.
+  `INSTAGRAM_USER_ID/TOKEN`, `X_BEARER_TOKEN`, `LINKEDIN_ACCESS_TOKEN`
+  `.env` mein nahi hain. Credentials ke baghar post honest
+  `not_configured` rehti hai (jo test bhi verify karta hai) — fake
+  "published" kabhi nahi dikhta.
 - **Real-time trending hashtags ka koi free API nahi hai** — hashtags
   topic ke hisaab se AI se popular-style banaye jate hain.
 - Instagram ke liye **public image URL zaroori** hai (Graph API text-only

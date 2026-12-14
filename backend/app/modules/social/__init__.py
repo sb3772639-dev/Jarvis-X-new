@@ -22,6 +22,7 @@ PLATFORMS: dict[str, str] = {
     "facebook": "Facebook Page",
     "instagram": "Instagram",
     "x": "X (Twitter)",
+    "linkedin": "LinkedIn",
 }
 
 LANG_INSTRUCTIONS = {
@@ -119,11 +120,15 @@ def platform_status() -> dict[str, dict[str, Any]]:
                      "backend/.env (Graph API business account).",
         "x": "Set X_BEARER_TOKEN in backend/.env (X developer portal → "
              "OAuth2 user context).",
+        "linkedin": "Set LINKEDIN_ACCESS_TOKEN in backend/.env (LinkedIn "
+                    "developer app → OAuth2 with w_member_social scope; "
+                    "LINKEDIN_AUTHOR_URN optional, auto-resolved).",
     }
     have = {
         "facebook": bool(settings.facebook_page_id and settings.facebook_page_token),
         "instagram": bool(settings.instagram_user_id and settings.instagram_access_token),
         "x": bool(settings.x_bearer_token),
+        "linkedin": bool(settings.linkedin_access_token),
     }
     return {
         p: {"label": PLATFORMS[p], "configured": have[p],
@@ -201,7 +206,61 @@ async def _x(text: str, image_url: str | None) -> dict:
             "url": f"https://x.com/i/web/status/{tweet_id}"}
 
 
-_PUBLISHERS = {"facebook": _facebook, "instagram": _instagram, "x": _x}
+async def _linkedin(text: str, image_url: str | None) -> dict:
+    """LinkedIn ugcPosts share (member profile). Text-only, PUBLIC."""
+    if not settings.linkedin_access_token:
+        return {"status": "not_configured",
+                "detail": platform_status()["linkedin"]["hint"]}
+    token = settings.linkedin_access_token
+    headers = {"Authorization": f"Bearer {token}",
+               "X-Restli-Protocol-Version": "2.0.0",
+               "Content-Type": "application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            author = settings.linkedin_author_urn
+            if not author:
+                # token se khud apna person URN dhoond lo
+                ri = await client.get("https://api.linkedin.com/v2/userinfo",
+                                      headers={"Authorization": f"Bearer {token}"})
+                sub = (ri.json() or {}).get("sub") if ri.status_code == 200 else None
+                if not sub:
+                    return {"status": "not_configured",
+                            "detail": "LinkedIn token se profile resolve nahi "
+                                      "hui — LINKEDIN_AUTHOR_URN "
+                                      "(urn:li:person:...) .env me daalein."}
+                author = f"urn:li:person:{sub}"
+            r = await client.post(
+                "https://api.linkedin.com/v2/ugcPosts",
+                json={
+                    "author": author,
+                    "lifecycleState": "PUBLISHED",
+                    "specificContent": {
+                        "com.linkedin.ugc.ShareContent": {
+                            "shareCommentary": {"text": text[:3000]},
+                            "shareMediaCategory": "NONE",
+                        }
+                    },
+                    "visibility": {
+                        "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"},
+                },
+                headers=headers,
+            )
+    except httpx.HTTPError as exc:
+        return {"status": "failed", "detail": f"LinkedIn unreachable: {exc}"}
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    if r.status_code not in (200, 201) or "id" not in data:
+        msg = str(data.get("message") or data.get("status") or r.text)[:300]
+        return {"status": "failed", "detail": f"LinkedIn API {r.status_code}: {msg}"}
+    urn = data["id"]
+    return {"status": "published", "detail": urn,
+            "url": f"https://www.linkedin.com/feed/update/{urn}/"}
+
+
+_PUBLISHERS = {"facebook": _facebook, "instagram": _instagram,
+               "x": _x, "linkedin": _linkedin}
 
 
 async def publish_platforms(platforms: list[str], text: str,

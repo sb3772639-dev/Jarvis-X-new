@@ -74,7 +74,7 @@ def test_overall_status_partial_counts_as_published():
 
 def test_platform_status_is_honest_without_credentials():
     st = platform_status()
-    assert set(st) == {"facebook", "instagram", "x"}
+    assert set(st) == {"facebook", "instagram", "x", "linkedin"}
     # No credentials in test env → every platform must say not_configured.
     assert all(v["configured"] is False for v in st.values())
     assert all(v["hint"] for v in st.values())
@@ -199,3 +199,35 @@ async def test_platforms_endpoint_lists_hints(client, owner):
     data = resp.json()
     assert data["facebook"]["configured"] is False
     assert ".env" in data["facebook"]["hint"]
+
+
+# ── LinkedIn (4th platform) ─────────────────────────────────────────────
+
+async def test_linkedin_publisher_honest_without_token():
+    from app.modules.social import _linkedin
+
+    out = await _linkedin("hello world", None)
+    assert out["status"] == "not_configured"
+    assert "LINKEDIN_ACCESS_TOKEN" in out["detail"]
+
+
+def test_heuristic_routes_linkedin_post_to_social_tool():
+    """'linkedin post banao' = post, NOT a job-application draft."""
+    from app.modules.agents.orchestrator import SPECIALISTS, heuristic_tool
+
+    got = heuristic_tool("linkedin post banao hamari nayi service ke baare mein",
+                         SPECIALISTS["jarvis"])
+    assert got is not None
+    name, args = got
+    assert name == "create_social_post"
+    assert args["platforms"] == ["linkedin"]
+
+
+def test_heuristic_still_catches_job_posts():
+    """Job wording must keep going to the job tool."""
+    from app.modules.agents.orchestrator import SPECIALISTS, heuristic_tool
+
+    got = heuristic_tool("apply for this job: senior engineer at ACME",
+                         SPECIALISTS["research"])
+    assert got is not None
+    assert got[0] == "draft_job_reply"

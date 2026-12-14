@@ -80,6 +80,8 @@ class Settings(BaseSettings):
     instagram_user_id: str = ""            # IG business user id
     instagram_access_token: str = ""       # long-lived Graph token
     x_bearer_token: str = ""               # X API v2 (OAuth2 user context)
+    linkedin_access_token: str = ""        # OAuth2 token (w_member_social)
+    linkedin_author_urn: str = ""          # urn:li:person:... (auto if empty)
 
     # ----- Desktop agent -----
     desktop_agent_token: str = ""

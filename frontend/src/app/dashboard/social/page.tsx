@@ -44,6 +44,7 @@ const PLATFORM_NAMES: Record<string, string> = {
   facebook: "Facebook",
   instagram: "Instagram",
   x: "X (Twitter)",
+  linkedin: "LinkedIn",
 };
 
 const LANGS = [
@@ -207,7 +208,7 @@ export default function SocialPage() {
     <div>
       <SectionTitle
         title="Social Media Posts"
-        subtitle="Topic do — Jarvis caption + trending hashtags likhta hai, approval ke baad Facebook / Instagram / X par publish hota hai. Bina approval ke kuch nahi jata."
+        subtitle="Topic do — Jarvis caption + trending hashtags likhta hai, approval ke baad Facebook / Instagram / X / LinkedIn par publish hota hai. Bina approval ke kuch nahi jata."
       />
 
       {error && (

@@ -22,6 +22,7 @@
 | **Facebook** | `FACEBOOK_PAGE_ID`, `FACEBOOK_PAGE_TOKEN` | [developers.facebook.com](https://developers.facebook.com) → app banao → Pages API → Page access token (never-expiring) |
 | **Instagram** | `INSTAGRAM_USER_ID`, `INSTAGRAM_ACCESS_TOKEN` + post ka **public image URL** | Meta app → Instagram Graph API → business account connect |
 | **X (Twitter)** | `X_BEARER_TOKEN` | [developer.x.com](https://developer.x.com) → project → OAuth2 user context bearer token |
+| **LinkedIn** | `LINKEDIN_ACCESS_TOKEN` (+ optional `LINKEDIN_AUTHOR_URN`) | [developer.linkedin.com](https://developer.linkedin.com) → app → OAuth2 `w_member_social` scope; URN khud resolve hota hai (`/v2/userinfo`), warna `urn:li:person:...` daalein |
 
 - Instagram **text-only post support nahi karta** (Graph API hamesha media
   mangta hai) — isliye create karte waqt **Image URL** do.

@@ -350,11 +350,11 @@ async def t_create_task(ctx: ToolContext, title: str, description: str = "",
     "create_social_post",
     "Draft a social media post — AI writes the caption + trending hashtags "
     "for the topic — and requests human approval before anything is published. "
-    "Platforms: facebook, instagram, x (default facebook).",
+    "Platforms: facebook, instagram, x, linkedin (default facebook).",
     _obj({
         "topic": {"type": "string", "description": "what the post is about"},
         "platforms": {"type": "array", "items": {"type": "string"},
-                      "enum": ["facebook", "instagram", "x"]},
+                      "enum": ["facebook", "instagram", "x", "linkedin"]},
         "language": {"type": "string", "enum": ["en", "roman_ur"]},
     }, ["topic"]),
     risk="external",
@@ -1057,6 +1057,28 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
             "body": goal[:2000],
         }
 
+    # Social media post — draft caption + trending hashtags, approval-gated
+    # (never published without a human saying yes). MUST run before the
+    # job-application rule: "linkedin post banao" is a post, not a job.
+    if any(t in g for t in ("social", "facebook", "instagram", "twitter",
+                            "linkedin", "caption", "hashtag", "reel", "tweet",
+                            "post banao", "post banado", "post karo")):
+        action_words = ("banao", "banado", "create", "make", "share",
+                        "post karo", "post banao", "likho", "draft",
+                        "publish", "kar do", "chahiye", "ready karo")
+        if any(t in g for t in action_words) and "create_social_post" in TOOLS:
+            plats: list[str] = []
+            if "facebook" in g:
+                plats.append("facebook")
+            if "instagram" in g or "reel" in g:
+                plats.append("instagram")
+            if any(t in g for t in ("twitter", "tweet")) or " x " in f" {g} ":
+                plats.append("x")
+            if "linkedin" in g:
+                plats.append("linkedin")
+            return "create_social_post", {"topic": goal,
+                                          "platforms": plats or ["facebook"]}
+
     # Job application: the goal IS the context (a pasted post or a URL).
     if any(t in g for t in ("apply for", "apply to", "job application",
                             "job ka message", "is job", "job posting",
@@ -1074,25 +1096,6 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
         if m:
             return "draft_followup", {"who": m.group(1).strip(), "goal": goal}
         return None  # no named contact — never invent a recipient
-
-    # Social media post — draft caption + trending hashtags, approval-gated
-    # (never published without a human saying yes).
-    if any(t in g for t in ("social", "facebook", "instagram", "twitter",
-                            "caption", "hashtag", "reel", "tweet",
-                            "post banao", "post banado", "post karo")):
-        action_words = ("banao", "banado", "create", "make", "share",
-                        "post karo", "post banao", "likho", "draft",
-                        "publish", "kar do", "chahiye", "ready karo")
-        if any(t in g for t in action_words) and "create_social_post" in spec.tools:
-            plats: list[str] = []
-            if "facebook" in g:
-                plats.append("facebook")
-            if "instagram" in g or "reel" in g:
-                plats.append("instagram")
-            if any(t in g for t in ("twitter", "tweet")) or " x " in f" {g} ":
-                plats.append("x")
-            return "create_social_post", {"topic": goal,
-                                          "platforms": plats or ["facebook"]}
 
     # File/laptop actions: only when the goal names a real path or URL —
     # never guess a target (an empty target would create a useless approval).
