@@ -20,6 +20,7 @@ const NAV: NavItem[] = [
   { href: "/dashboard/agents", label: "Agents & Runs", icon: "⬡", group: "AI" },
   { href: "/dashboard/approvals", label: "Approvals", icon: "⚖", group: "AI", perm: "approval.decide" },
   { href: "/dashboard/video", label: "Video Automation", icon: "🎬", group: "AI", perm: "video.create" },
+  { href: "/dashboard/social", label: "Social Media", icon: "📣", group: "AI", perm: "social.create" },
 
   { href: "/dashboard/tasks", label: "Tasks & Projects", icon: "☑", group: "Operations", perm: "task.view" },
   { href: "/dashboard/workflows", label: "Workflows", icon: "⚙", group: "Operations", perm: "task.view" },

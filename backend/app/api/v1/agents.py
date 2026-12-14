@@ -191,6 +191,22 @@ async def _execute_approved(ctx: CurrentUser, db, approval: Approval) -> str | N
         # The desktop agent picks approved jobs up from this queue.
         return "queued_for_desktop_agent"
 
+    if approval.action == "social_publish":
+        # Approved social post → publish NOW (caption + hashtags go out).
+        from app.models.social import SocialPost
+        from app.modules.social import publish_and_store
+
+        post = await db.get(SocialPost, payload.get("post_id", ""))
+        if not post or post.organization_id != ctx.org_id:
+            return "social_post_missing"
+        if post.status == "published":
+            return "social_already_published"
+        out = await publish_and_store(db, post)
+        detail = ", ".join(
+            f"{p}={r.get('status')}" for p, r in (out["results"] or {}).items()
+        )
+        return f"social_{out['status']} ({detail})"
+
     if approval.action == "mcp_tool":
         from app.core.errors import EmergencyStopActive
         from app.core.security import decrypt_secret

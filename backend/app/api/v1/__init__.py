@@ -15,6 +15,7 @@ from app.api.v1 import (
     inventory,
     orgs,
     security,
+    social,
     tasks,
     video,
 )
@@ -35,3 +36,4 @@ api_router.include_router(billing.router)
 api_router.include_router(integrations.router)
 api_router.include_router(security.router)
 api_router.include_router(video.router)
+api_router.include_router(social.router)

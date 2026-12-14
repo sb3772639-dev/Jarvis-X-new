@@ -73,6 +73,14 @@ class Settings(BaseSettings):
     # YouTube upload (uses the same Google OAuth client as above)
     youtube_redirect_uri: str = "http://localhost:8000/api/v1/video/youtube/callback"
 
+    # ----- Social media publishing (Meta Graph API / X API v2) -----
+    # Empty = platform shows `not_configured` (never faked as published).
+    facebook_page_id: str = ""
+    facebook_page_token: str = ""          # Page access token (never expires)
+    instagram_user_id: str = ""            # IG business user id
+    instagram_access_token: str = ""       # long-lived Graph token
+    x_bearer_token: str = ""               # X API v2 (OAuth2 user context)
+
     # ----- Desktop agent -----
     desktop_agent_token: str = ""
     computer_use_enabled: bool = False

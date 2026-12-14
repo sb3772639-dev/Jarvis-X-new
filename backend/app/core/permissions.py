@@ -56,6 +56,8 @@ PERMISSIONS: dict[str, str] = {
     # video automation
     "video.create": "Generate AI videos",
     "video.upload": "Upload videos to YouTube",
+    "social.create": "Create social media posts",
+    "social.publish": "Publish approved social media posts",
     # billing
     "billing.view": "View subscription & usage",
     "billing.manage": "Manage plan, payments, licenses",
@@ -91,6 +93,7 @@ _MANAGER_PLUS = {
     "billing.manage",
     "integration.manage",
     "video.upload",
+    "social.publish",
     "security.manage",
     "member.invite",
     "member.edit",
@@ -112,6 +115,7 @@ _EMPLOYEE_PLUS = {
     "doc.manage",
     "ai.chat",
     "video.create",
+    "social.create",
     "report.view",
     "org.view",
     "member.view",

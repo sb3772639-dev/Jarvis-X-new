@@ -33,6 +33,7 @@ from app.models.integrations import (  # noqa: F401
     WebhookEndpoint,
 )
 from app.models.inventory import Product, StockMovement  # noqa: F401
+from app.models.social import SocialPost  # noqa: F401
 from app.models.video import VideoJob  # noqa: F401
 from app.models.work import (  # noqa: F401
     Approval,
@@ -53,5 +54,5 @@ __all__ = [
     "Conversation", "Message", "MemoryEntry", "AgentRun",
     "Plan", "Subscription", "UsageRecord", "License", "SupportTicket", "TicketReply",
     "IntegrationConnection", "WebhookEndpoint", "McpTool", "McpServer",
-    "VideoJob",
+    "VideoJob", "SocialPost",
 ]

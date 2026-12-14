@@ -70,7 +70,7 @@ SPECIALISTS: dict[str, AgentSpec] = {
             "Reply in the user's language (English, Urdu script, or Roman Urdu)."
         ),
         tools=("company_overview", "list_tasks", "create_task", "record_memory",
-               "draft_job_reply", "draft_followup"),
+               "draft_job_reply", "draft_followup", "create_social_post"),
     ),
     "research": AgentSpec(
         name="research",
@@ -120,7 +120,7 @@ SPECIALISTS: dict[str, AgentSpec] = {
         description="Campaign drafts and content assistance.",
         system_prompt="You are a marketing assistant. Produce practical campaign content.",
         triggers=("campaign", "marketing", "email draft", "social", "post"),
-        tools=("record_memory",),
+        tools=("record_memory", "create_social_post"),
     ),
     "support": AgentSpec(
         name="support",
@@ -344,6 +344,46 @@ async def t_create_task(ctx: ToolContext, title: str, description: str = "",
     await ctx.db.flush()
     ctx.executed.append(f"create_task:{t.id}")
     return {"created": True, "task_id": t.id, "title": t.title}
+
+
+@tool(
+    "create_social_post",
+    "Draft a social media post — AI writes the caption + trending hashtags "
+    "for the topic — and requests human approval before anything is published. "
+    "Platforms: facebook, instagram, x (default facebook).",
+    _obj({
+        "topic": {"type": "string", "description": "what the post is about"},
+        "platforms": {"type": "array", "items": {"type": "string"},
+                      "enum": ["facebook", "instagram", "x"]},
+        "language": {"type": "string", "enum": ["en", "roman_ur"]},
+    }, ["topic"]),
+    risk="external",
+)
+async def t_create_social_post(ctx: ToolContext, topic: str,
+                               platforms: list | None = None,
+                               language: str | None = None) -> dict:
+    from app.modules.social import PLATFORMS, create_post_with_approval
+
+    wanted = [str(p).lower() for p in (platforms or ["facebook"])
+              if str(p).lower() in PLATFORMS] or ["facebook"]
+    lang = language if language in ("en", "roman_ur") else detect_language(topic)
+    if lang == "ur":
+        lang = "roman_ur"          # SAPI cannot speak Urdu script anyway
+    post, approval, src = await create_post_with_approval(
+        ctx, topic=topic, platforms=wanted, language=lang)
+    await ctx.db.flush()
+    ctx.executed.append(f"create_social_post:{post.id}")
+    return {
+        "status": "approval_required",
+        "approval_id": approval.id,
+        "post_id": post.id,
+        "platforms": post.platforms,
+        "caption": post.caption[:400],
+        "hashtags": post.hashtags,
+        "generated_by": src,
+        "note": "Post draft saved — waiting for approval in the Approvals "
+                "Center; publishing happens automatically after approval.",
+    }
 
 
 @tool(
@@ -1035,6 +1075,25 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
             return "draft_followup", {"who": m.group(1).strip(), "goal": goal}
         return None  # no named contact — never invent a recipient
 
+    # Social media post — draft caption + trending hashtags, approval-gated
+    # (never published without a human saying yes).
+    if any(t in g for t in ("social", "facebook", "instagram", "twitter",
+                            "caption", "hashtag", "reel", "tweet",
+                            "post banao", "post banado", "post karo")):
+        action_words = ("banao", "banado", "create", "make", "share",
+                        "post karo", "post banao", "likho", "draft",
+                        "publish", "kar do", "chahiye", "ready karo")
+        if any(t in g for t in action_words) and "create_social_post" in spec.tools:
+            plats: list[str] = []
+            if "facebook" in g:
+                plats.append("facebook")
+            if "instagram" in g or "reel" in g:
+                plats.append("instagram")
+            if any(t in g for t in ("twitter", "tweet")) or " x " in f" {g} ":
+                plats.append("x")
+            return "create_social_post", {"topic": goal,
+                                          "platforms": plats or ["facebook"]}
+
     # File/laptop actions: only when the goal names a real path or URL —
     # never guess a target (an empty target would create a useless approval).
     path_m = re.search(
@@ -1100,6 +1159,11 @@ def _voice_instant_reply(steps: list[dict], language: str) -> str | None:
     en = language == "en"
 
     if s.get("status") == "approval_required":
+        if name == "create_social_post":
+            return ("Post ka draft taiyar hai — caption aur hashtags ke saath. "
+                    "Approvals Center me manzoori ka intezaar hai." if not en else
+                    "The post draft is ready with caption and hashtags — "
+                    "waiting for approval in the Approvals Center.")
         return ("Done — I have sent the approval request; it is waiting in "
                 "the Approvals Center." if en else
                 "Ho gaya — approval request bhej di gayi hai, Approvals "
@@ -1435,7 +1499,7 @@ async def run_agent(
             steps.append(entry)
             continue
         # permission check: tools needing higher privileges
-        if name in ("create_task",) and role in ("viewer",):
+        if name in ("create_task", "create_social_post") and role in ("viewer",):
             entry["status"] = "denied"
             entry["error"] = "role lacks permission"
             steps.append(entry)
