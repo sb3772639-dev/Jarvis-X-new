@@ -187,6 +187,20 @@ async def _execute_approved(ctx: CurrentUser, db, approval: Approval) -> str | N
         except Exception as exc:
             return f"send_failed: {exc}"
 
+    if approval.action == "whatsapp_send":
+        from app.modules.whatsapp import send_message
+
+        out = await send_message(payload.get("to", ""),
+                                 payload.get("message", ""))
+        st = out.get("status")
+        if st == "sent":
+            mid = out.get("message_id") or "?"
+            return f"whatsapp_sent (to={out.get('to')}, id={mid})"
+        if st == "not_configured":
+            return ("whatsapp_not_configured (keys missing — nothing "
+                    "was sent)")
+        return f"whatsapp_send_failed: {out.get('error', 'unknown error')}"
+
     if approval.action == "computer_control":
         # The desktop agent picks approved jobs up from this queue.
         return "queued_for_desktop_agent"

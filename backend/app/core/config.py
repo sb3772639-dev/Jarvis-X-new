@@ -96,6 +96,11 @@ class Settings(BaseSettings):
     shopify_admin_token: str = ""          # Custom App Admin API token
     shopify_api_key: str = ""              # public key for webhook verify
 
+    # ----- WhatsApp Business Cloud API (official Meta — never fake sends) -----
+    whatsapp_access_token: str = ""        # Meta permanent/system user token
+    whatsapp_phone_number_id: str = ""     # phone number id from WhatsApp > API setup
+    whatsapp_api_version: str = "v21.0"    # graph.facebook.com API version
+
     # ----- Desktop agent -----
     desktop_agent_token: str = ""
     computer_use_enabled: bool = False

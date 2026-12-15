@@ -20,6 +20,7 @@ import { fmtDateTime } from "@/lib/format";
 type FinderStatus = {
   places: { configured: boolean; hint: string };
   hunter: { configured: boolean; hint: string };
+  whatsapp: { configured: boolean; hint: string; status: string };
 };
 
 type Candidate = {
@@ -302,6 +303,28 @@ export default function OutreachPage() {
               {!status.hunter.configured && (
                 <p className="mt-1 max-w-md text-xs text-jx-muted">
                   {status.hunter.hint}
+                </p>
+              )}
+            </div>
+            <div className="rounded-lg border border-white/10 bg-white/5 px-3 py-2">
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-white">WhatsApp (messages)</span>
+                <Badge
+                  status={status.whatsapp?.configured ? "active" : "disabled"}
+                  label={
+                    status.whatsapp?.configured ? "Ready" : "Not configured"
+                  }
+                />
+              </div>
+              {!status.whatsapp?.configured && (
+                <p className="mt-1 max-w-md text-xs text-jx-muted">
+                  {status.whatsapp?.hint}
+                </p>
+              )}
+              {status.whatsapp?.configured && (
+                <p className="mt-1 max-w-md text-xs text-jx-muted">
+                  Jarvis se bolo &quot;whatsapp pe &lt;name&gt; ko message
+                  karo&quot; — approval ke baad hi send hoga.
                 </p>
               )}
             </div>

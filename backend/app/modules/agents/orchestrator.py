@@ -110,11 +110,15 @@ SPECIALISTS: dict[str, AgentSpec] = {
     "crm": AgentSpec(
         name="crm",
         display_name="Sales/CRM Agent",
-        description="Leads, customers and pipeline.",
-        system_prompt="You are a sales assistant focused on pipeline clarity.",
+        description="Leads, customers, pipeline and WhatsApp messages.",
+        system_prompt=(
+            "You are a sales assistant focused on pipeline clarity. "
+            "WhatsApp/email sends always go through human approval — "
+            "never claim a message was sent without tool confirmation."),
         triggers=("lead", "customer", "deal", "pipeline", "sales", "crm",
-                  "follow up", "followup", "chase", "client", "customer ko"),
-        tools=("crm_summary", "list_leads", "draft_followup"),
+                  "follow up", "followup", "chase", "client", "customer ko",
+                  "whatsapp", "whats app"),
+        tools=("crm_summary", "list_leads", "draft_followup", "whatsapp_send"),
     ),
     "marketing": AgentSpec(
         name="marketing",
@@ -187,6 +191,36 @@ SPECIALISTS: dict[str, AgentSpec] = {
         triggers=("dropship", "dropshipping", "shopify", "supplier",
                   "margin", "store orders"),
         tools=("dropship_status",),
+    ),
+    "outreach": AgentSpec(
+        name="outreach",
+        display_name="Outreach / Client Finder Agent",
+        description=(
+            "Find real client businesses (Google Places + Hunter, honest "
+            "not_configured without keys) and manage outreach drafts."),
+        system_prompt=(
+            "You are an outreach assistant. Only report leads actually "
+            "returned by the tools; without API keys say not_configured "
+            "plainly instead of inventing contacts."),
+        triggers=("find client", "find clients", "client finder",
+                  "client dhundho", "prospects", "outreach", "prospect",
+                  "clients dhundho", "leads dhundho"),
+        tools=("find_clients", "list_leads", "whatsapp_send"),
+    ),
+    "video": AgentSpec(
+        name="video",
+        display_name="Video Automation Agent",
+        description=(
+            "Local video pipeline guidance: script -> TTS -> slides -> "
+            "MP4 + SRT (Video Automation page)."),
+        system_prompt=(
+            "You are the video automation assistant. Explain the local "
+            "pipeline and job status truthfully; YouTube upload needs "
+            "Google OAuth keys — say so when asked, never claim a video "
+            "was published."),
+        triggers=("video", "youtube", "render video", "video banao",
+                  "voiceover", "caption video"),
+        tools=(),
     ),
 }
 
@@ -530,6 +564,70 @@ async def t_dropship_status(ctx: ToolContext) -> dict:
         "shopify": shop["status"],
         "shopify_hint": shop["hint"],
         "note": "Counts from your records only — no invented sales.",
+    }
+
+
+@tool(
+    "whatsapp_send",
+    "Send a WhatsApp message to a phone number or a saved CRM contact "
+    "name. Without WhatsApp Cloud API keys it returns not_configured "
+    "immediately (honest — nothing is faked). With keys it creates a "
+    "human approval request; the message is NEVER sent before approval.",
+    _obj({
+        "to": {"type": "string", "description": (
+            "Phone number with country code (e.g. +923001234567) or a "
+            "CRM lead/client name that has a saved phone number.")},
+        "message": {"type": "string", "description": "Message text to send."},
+    }, ["to", "message"]),
+    risk="external",
+)
+async def t_whatsapp_send(ctx: ToolContext, to: str, message: str) -> dict:
+    from app.modules.whatsapp import normalize_phone, status as wa_status
+
+    st = wa_status()
+    if not st["configured"]:
+        return {
+            "status": "not_configured",
+            "hint": st["hint"],
+            "message": ("WhatsApp message was NOT sent — WhatsApp "
+                        "Business Cloud API keys are missing."),
+        }
+
+    target = (to or "").strip()
+    if not normalize_phone(target):
+        # Resolve a contact NAME from the CRM — never invent a number.
+        from app.models.crm import Lead
+
+        rows = (await ctx.db.scalars(
+            select(Lead).where(Lead.organization_id == ctx.org_id)
+            .order_by(Lead.created_at.desc()).limit(500))).all()
+        name = target.lower()
+        match = next((l for l in rows
+                      if l.phone and name
+                      and name in f"{l.name} {l.company or ''}".lower()),
+                     None)
+        if not match:
+            return {
+                "status": "need_phone",
+                "message": ("WhatsApp message was NOT sent — no phone "
+                            "number for that recipient."),
+                "hint": ("Full number likho country code ke saath "
+                         "(misal +923001234567), ya pehle CRM lead me "
+                         "us contact ka number save karein — Jarvis "
+                         "number khud nahi banata."),
+            }
+        target = match.phone
+
+    approval = await request_approval(
+        ctx, action="whatsapp_send", target=target,
+        payload={"to": target, "message": (message or "")[:2000]},
+    )
+    return {
+        "status": "approval_required",
+        "approval_id": approval.id,
+        "message": (f"WhatsApp message to {target} is queued for human "
+                    f"approval (approval_id={approval.id}). Nothing is "
+                    "sent until it is approved."),
     }
 
 
@@ -1204,6 +1302,44 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
             "body": goal[:2000],
         }
 
+    # WhatsApp message — honest path: keys missing -> instant
+    # not_configured answer (1-second voice reply, no LLM); keys present
+    # -> approval gate (never auto-send). MUST run before the followup
+    # rule so "whatsapp pe <name> ko message karo" wins over "client ko
+    # message". Plain "whatsapp on karo" (no message intent) does NOT
+    # match — the desktop layer opens the app for that.
+    if any(t in g for t in ("whatsapp", "whats app", "\u0648\u0627\u067c\u0633")):
+        intent = any(t in g for t in (
+            "message", "msg", "bhejo", "bhej", "send", "likho", "text",
+            "khabar", "pooch", "batado", "reply", "notify"))
+        if intent and "whatsapp_send" in TOOLS:
+            digits = re.search(r"\+?\d[\d\s().-]{6,}\d", goal)
+            to = digits.group(0) if digits else ""
+            if not to:
+                m = re.search(
+                    r"\b([A-Za-z][\w.'-]+(?:\s+[A-Za-z][\w.'-]+){0,2})"
+                    r"\s+(?:ko|kisko|se|to)\b", goal)
+                if m:
+                    stop = {"whatsapp", "whats", "app", "pe", "par", "ka",
+                            "ke", "ki", "ko", "kisko", "se", "to", "the",
+                            "aap", "mera", "us", "usko", "is", "isko",
+                            "message", "msg", "bhejo", "bhej", "send",
+                            "karo", "kar", "do", "please", "jaldi", "ab",
+                            "aur", "kya", "hai", "ho", "walo", "waly"}
+                    words = [w for w in m.group(1).split()
+                             if w.lower() not in stop]
+                    to = " ".join(words)
+            # Strip the command scaffold so the SENT text is the message
+            # itself ("...meeting confirm" not "whatsapp pe Ali ko ...").
+            body_m = re.search(
+                r"\b(?:(?:message|msg|text)\s*"
+                r"(?:bhejo|bhej\s+do|karo|kar\s+do|do|kardo|likho)?"
+                r"|(?:bhejo|bhej\s+do|send\s+karo|send\s+kar\s+do))\b"
+                r"\s*(.*)$", goal, flags=re.I)
+            body = (body_m.group(1).strip()
+                    if body_m and body_m.group(1).strip() else goal)
+            return "whatsapp_send", {"to": to, "message": body[:1000]}
+
     # Social media post — draft caption + trending hashtags, approval-gated
     # (never published without a human saying yes). MUST run before the
     # job-application rule: "linkedin post banao" is a post, not a job.
@@ -1298,7 +1434,7 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
                 "company_overview", "list_tasks", "create_task", "list_products",
                 "send_email", "computer_control", "audit_tail", "emergency_stop_status",
                 "draft_job_reply", "draft_followup",
-                "trading_status", "dropship_status",
+                "trading_status", "dropship_status", "whatsapp_send",
             )
             if name in TOOLS and (name in spec.tools or name in always_allowed):
                 return name, args
@@ -1329,10 +1465,40 @@ def _voice_instant_reply(steps: list[dict], language: str) -> str | None:
                     "Approvals Center me manzoori ka intezaar hai." if not en else
                     "The post draft is ready with caption and hashtags — "
                     "waiting for approval in the Approvals Center.")
+        if name == "whatsapp_send":
+            return ("WhatsApp message approval ke liye gaya hai — abhi "
+                    "kuch bhi nahi bheja. Approvals Center me manzoori "
+                    "dene par hi send hoga." if not en else
+                    "The WhatsApp message is queued for your approval — "
+                    "nothing has been sent yet. It goes out only after "
+                    "you approve it in the Approvals Center.")
         return ("Done — I have sent the approval request; it is waiting in "
                 "the Approvals Center." if en else
                 "Ho gaya — approval request bhej di gayi hai, Approvals "
                 "Center mein manzoori ka intezaar hai.")
+
+    if name == "whatsapp_send" and isinstance(r, dict):
+        wa = r.get("status")
+        if wa == "not_configured":
+            return ("WhatsApp message was NOT sent — the WhatsApp "
+                    "Business Cloud API keys are missing. Add "
+                    "WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID "
+                    "to backend dot env, then restart." if en else
+                    "WhatsApp message nahi gaya — WhatsApp Business "
+                    "Cloud API keys nahi hain. Backend .env me "
+                    "WHATSAPP_ACCESS_TOKEN aur WHATSAPP_PHONE_NUMBER_ID "
+                    "daalo, phir restart karo.")
+        if wa == "need_phone":
+            return ("WhatsApp message was NOT sent — I need the "
+                    "recipient's full phone number with country code, "
+                    "like plus nine two three zero zero one two three "
+                    "four five six seven. Save it in the CRM contact "
+                    "first." if en else
+                    "WhatsApp message nahi gaya — recipient ka poora "
+                    "phone number chahiye country code ke saath, jaise "
+                    "+923001234567. Pehle CRM contact me number save "
+                    "karein.")
+        return None   # unexpected status -> normal model path
 
     if name == "company_overview" and isinstance(r, dict):
         tbs = r.get("tasks_by_status") or {}

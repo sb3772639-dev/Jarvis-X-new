@@ -76,8 +76,10 @@ async def _get_lead(db, org_id: str, lead_id: str) -> Lead:
 
 @router.get("/status")
 async def status(ctx: ViewDep) -> dict:
-    """Finder provider keys — honest configured/not_configured."""
-    return finder_status()
+    """Finder provider keys + WhatsApp — honest configured/not_configured."""
+    from app.modules.whatsapp import status as whatsapp_status
+
+    return {**finder_status(), "whatsapp": whatsapp_status()}
 
 
 @router.post("/find")

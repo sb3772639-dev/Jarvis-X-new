@@ -369,6 +369,29 @@ TypeScript 0 errors.
 
 ---
 
+## 28. 🟡 WhatsApp messaging — flow complete, Meta keys pending
+
+**Kya hai:** `whatsapp_send` tool + official Cloud API client + approval
+gate (bina approval kuch nahi jaata) + CRM naam→number resolution (number
+kabhi invent nahi) + **1-second honest voice replies** (keys missing /
+phone missing / approval pending — en + roman_ur). Desktop voice sirf
+"WhatsApp on karo" par app khola hai (local). Client Finder page par
+WhatsApp badge. Tests: 15 PASS.
+
+**Kya nahi hai:**
+- **Keys pending:** `WHATSAPP_ACCESS_TOKEN` + `WHATSAPP_PHONE_NUMBER_ID`
+  `.env` mein nahi (Meta developer app se lene hain — `docs/WHATSAPP.md`).
+  Abhi har send honestly `not_configured` — fake "sent" kabhi nahi.
+- **24h session window** (Meta rule): plain text sirf user ke reply ke
+  24h ke baad nahi; marketing ke liye pre-approved template chahiye —
+  abhi template flow nahi.
+- Media/groups/incoming webhooks nahi — sirf 1:1 outbound text.
+- Send-failure par retry nahi (honest error + audit trail).
+
+**Setup:** `docs/WHATSAPP.md`.
+
+---
+
 ## Summary table
 
 | # | Cheez | Status |
@@ -400,6 +423,7 @@ TypeScript 0 errors.
 | 25 | Dropshipping + Shopify | 🟡 Flow complete+tested (12); research demo-labeled; Shopify keys pending |
 | 26 | In-app notifications (bell) | 🟢 Built+tested (5); 3 event hooks; email/push channels pending SMTP/service |
 | 27 | Memory/Health/Browser/Analytics pages | 🟡 Built, TS clean; Playwright BLOCKED (honest), IG/LI scopes pending |
+| 28 | WhatsApp messaging | 🟡 Flow+approval+1s honest replies tested (15); Meta Cloud API keys pending |
 
 **Sab se zaroori 3 cheezein** (agar aage badhana ho):
 1. **Bada Ollama model** (`ollama pull qwen2.5:3b`) → AI jawab behtar ho jayega (#6).
