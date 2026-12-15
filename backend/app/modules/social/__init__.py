@@ -367,6 +367,11 @@ async def create_post_with_approval(ctx, *, topic: str, platforms: list[str],
         status="pending_approval",
         publish_at=publish_at,
     )
+    # Post must be visible BEFORE the approval step: in Authorized mode
+    # request_approval auto-executes social_publish in this same session
+    # and needs the row to exist (assisted mode: harmless early flush).
+    ctx.db.add(post)
+    await ctx.db.flush()
     approval = await request_approval(
         ctx,
         action="social_publish",
@@ -376,7 +381,6 @@ async def create_post_with_approval(ctx, *, topic: str, platforms: list[str],
         risk_level="medium",
     )
     post.approval_id = approval.id
-    ctx.db.add(post)
     return post, approval, src
 
 

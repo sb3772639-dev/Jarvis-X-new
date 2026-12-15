@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core.audit import record_audit
-from app.core.deps import CurrentUser, DbSession, require_permission
+from app.core.deps import CurrentUser, CurrentUserDep, DbSession, require_permission
 from app.core.errors import Conflict, Forbidden, NotFound
 from app.models.ai import AgentRun
 from app.models.work import Approval, EmergencyStop
@@ -472,6 +472,50 @@ async def desktop_jobs(request: Request, db: DbSession) -> dict:
     }
 
 
+# Capability catalog for the Computer Control page (spec Part 22).
+# PARITY-TESTED against desktop/agent.py ACTIONS — a test parses that
+# file's ACTIONS dict and fails if this list ever drifts from it.
+DESKTOP_ACTION_CATALOG: dict[str, str] = {
+    "system_info": "CPU / RAM / OS summary",
+    "list_apps": "List installed applications",
+    "open_app": "Launch an application by name",
+    "open_file": "Open a file with its default application",
+    "screenshot": "Capture the screen to a file",
+    "type_text": "Type text into the focused window",
+    "list_dir": "List the contents of a folder",
+    "read_file": "Read a text file",
+    "search_files": "Search files by name pattern",
+    "create_folder": "Create a new folder",
+    "move_file": "Move a file or folder",
+    "copy_file": "Copy a file or folder",
+    "delete_file": "Delete a file (destructive — approval required)",
+    "open_url": "Open a URL in the default browser",
+    "close_app": "Close an application",
+    "run_command": "Run an approved terminal command",
+}
+
+
+@router.get("/desktop-actions")
+async def desktop_actions(ctx: CurrentUserDep) -> dict:
+    """What the paired desktop agent CAN do — honest capability list.
+
+    Every action still requires a server approval (action=
+    computer_control) AND a local policy allow in agent.py; the e-stop
+    blocks dispatch entirely.
+    """
+    return {
+        "actions": [
+            {"action": a, "description": d}
+            for a, d in sorted(DESKTOP_ACTION_CATALOG.items())
+        ],
+        "requires_approval": True,
+        "local_policy_can_deny": True,
+        "note": ("Har action sirf server approval + agent.py local policy "
+                 "allow par chalta hai; Emergency Stop dispatch block karta "
+                 "hai."),
+    }
+
+
 class VoiceCommandIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     locale: str | None = None
@@ -536,7 +580,10 @@ async def voice_command(body: VoiceCommandIn, request: Request, db: DbSession) -
     await record_audit(
         db, organization_id=org_id, action="agent.voice_command",
         actor_user_id=user_id, entity="agent_run", entity_id=run.run_id or None,
-        detail={"agent": run.agent, "status": run.status},
+        # text + reply so the Voice Assistant page can show the REAL
+        # history (spec Part 22) — truncated, never the full transcript.
+        detail={"agent": run.agent, "status": run.status,
+                "text": text[:200], "reply": (run.result or "")[:300]},
     )
     await db.commit()
 

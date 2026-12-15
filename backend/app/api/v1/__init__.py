@@ -15,6 +15,7 @@ from app.api.v1 import (
     hr,
     integrations,
     inventory,
+    jobs,
     monitors,
     notifications,
     orgs,
@@ -48,6 +49,7 @@ api_router.include_router(outreach.router)
 api_router.include_router(browser.router)
 api_router.include_router(ws.router)
 api_router.include_router(monitors.router)
+api_router.include_router(jobs.router)
 api_router.include_router(trading.router)
 api_router.include_router(dropship.router)
 api_router.include_router(notifications.router)

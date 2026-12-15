@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import EmergencyStopActive, ValidationFailed
+from app.core.modes import BLOCKED_RISKS_IN_RESEARCH, DEFAULT_MODE, get_mode
 from app.modules.ai.language import detect_language
 from app.modules.ai.providers import ProviderResult, complete_with_fallback
 from app.modules.security.injection_guard import scan as guard_scan, wrap_untrusted
@@ -245,6 +246,7 @@ class ToolContext:
     org_id: str
     user_id: str
     role: str
+    mode: str = "assisted"  # operating mode: research | assisted | authorized
     approvals_created: list[str] = field(default_factory=list)
     executed: list[str] = field(default_factory=list)
 
@@ -263,6 +265,12 @@ async def request_approval(
     payload: dict,
     risk_level: str = "high",
 ) -> Approval:
+    if ctx.mode == "research":
+        # Defence in depth — the tool loop already blocks these risks
+        # before any handler runs (no orphan rows, no partial work).
+        raise ValidationFailed(
+            f"Research mode: '{action}' blocked — external/system actions "
+            "are disabled. Settings → Operating Mode se mode badlein.")
     approval = Approval(
         id=str(uuid.uuid4()),
         organization_id=ctx.org_id,
@@ -271,23 +279,73 @@ async def request_approval(
         action=action,
         target=target,
         payload=json.dumps(payload, default=str),
-        status="pending",
+        status="approved" if ctx.mode == "authorized" else "pending",
         risk_level=risk_level,
         created_at=datetime.now(timezone.utc),
         expires_at=datetime.now(timezone.utc) + timedelta(hours=48),
     )
+    if ctx.mode == "authorized":
+        # Owner ne password se mode set kiya — mode IS the standing
+        # approval; neeche har auto-execution audit hoti hai.
+        approval.decided_by = ctx.user_id
+        approval.decided_at = datetime.now(timezone.utc)
+        approval.reason = "auto-approved: Authorized mode (owner-set)"
     ctx.db.add(approval)
     ctx.approvals_created.append(approval.id)
     # in-app bell for approvers (same flush — no separate transaction)
     from app.modules.notifications import notify
 
-    await notify(
-        ctx.db, organization_id=ctx.org_id, kind="approval",
-        title=f"Approval needed: {action}",
-        body=f"Target: {target} (risk: {risk_level})",
-        link="/dashboard/approvals")
+    if approval.status == "pending":
+        await notify(
+            ctx.db, organization_id=ctx.org_id, kind="approval",
+            title=f"Approval needed: {action}",
+            body=f"Target: {target} (risk: {risk_level})",
+            link="/dashboard/approvals")
     await ctx.db.flush()
+    if approval.status == "approved":
+        note = await _auto_execute_approved(ctx, approval)
+        if note:
+            approval.reason = f"{approval.reason} · executed: {note}"
+        from app.core.audit import record_audit
+
+        await record_audit(
+            ctx.db, organization_id=ctx.org_id,
+            action="approval.auto_approved", actor_user_id=ctx.user_id,
+            entity="approval", entity_id=approval.id,
+            detail={"action": action, "target": target, "executed": note,
+                    "mode": "authorized"})
     return approval
+
+
+async def _auto_execute_approved(ctx: ToolContext, approval: Approval) -> str | None:
+    """Authorized mode: run the SAME deferred executor the Approvals page
+    uses (send_email / whatsapp_send / computer-control queue /
+    social_publish / mcp). The returned note is the real outcome string
+    (e.g. `not_sent_no_smtp` when SMTP is missing) — never a fake pass."""
+    from app.api.v1.agents import _execute_approved
+
+    try:
+        return await _execute_approved(ctx, ctx.db, approval)
+    except Exception as exc:  # noqa: BLE001 — honest failure note, never fake success
+        logger.warning("authorized-mode auto-execute failed: %s", exc)
+        return f"auto_execute_failed: {type(exc).__name__}: {exc}"
+
+
+def approval_result(approval: Approval, human_message: str) -> dict:
+    """Uniform tool response: pending → `approval_required`; already
+    approved (Authorized mode) → `ok` with an honest executed note."""
+    if approval.status == "approved":
+        return {
+            "status": "ok",
+            "approval_id": approval.id,
+            "message": ("Authorized mode: auto-approved and executed — "
+                        "pura record Approvals/audit me hai."),
+        }
+    return {
+        "status": "approval_required",
+        "approval_id": approval.id,
+        "message": human_message,
+    }
 
 
 # ------------------------------------------------------------------ tools
@@ -446,17 +504,24 @@ async def t_create_social_post(ctx: ToolContext, topic: str,
         ctx, topic=topic, platforms=wanted, language=lang)
     await ctx.db.flush()
     ctx.executed.append(f"create_social_post:{post.id}")
-    return {
-        "status": "approval_required",
+    out = {
         "approval_id": approval.id,
         "post_id": post.id,
         "platforms": post.platforms,
         "caption": post.caption[:400],
         "hashtags": post.hashtags,
         "generated_by": src,
-        "note": "Post draft saved — waiting for approval in the Approvals "
-                "Center; publishing happens automatically after approval.",
     }
+    if approval.status == "approved":
+        out["status"] = "ok"
+        out["note"] = ("Authorized mode: draft auto-approved + publish "
+                       "triggered — record Approvals/audit me hai.")
+    else:
+        out["status"] = "approval_required"
+        out["note"] = ("Post draft saved — waiting for approval in the "
+                       "Approvals Center; publishing happens automatically "
+                       "after approval.")
+    return out
 
 
 @tool(
@@ -622,13 +687,11 @@ async def t_whatsapp_send(ctx: ToolContext, to: str, message: str) -> dict:
         ctx, action="whatsapp_send", target=target,
         payload={"to": target, "message": (message or "")[:2000]},
     )
-    return {
-        "status": "approval_required",
-        "approval_id": approval.id,
-        "message": (f"WhatsApp message to {target} is queued for human "
-                    f"approval (approval_id={approval.id}). Nothing is "
-                    "sent until it is approved."),
-    }
+    return approval_result(
+        approval,
+        (f"WhatsApp message to {target} is queued for human "
+         f"approval (approval_id={approval.id}). Nothing is "
+         "sent until it is approved."))
 
 
 @tool(
@@ -912,11 +975,9 @@ async def t_send_email(ctx: ToolContext, to: str, subject: str, body: str) -> di
         ctx, action="send_email", target=to,
         payload={"to": to, "subject": subject, "body": body},
     )
-    return {
-        "status": "approval_required",
-        "approval_id": approval.id,
-        "message": f"Email to {to} is queued for human approval (approval_id={approval.id}).",
-    }
+    return approval_result(
+        approval,
+        f"Email to {to} is queued for human approval (approval_id={approval.id}).")
 
 
 # ------------------------------------------------------- drafting helpers
@@ -1122,11 +1183,10 @@ async def t_computer_control(ctx: ToolContext, action: str, target: str) -> dict
         ctx, action="computer_control", target=f"{action}: {target}",
         payload={"action": action, "target": target},
     )
-    return {
-        "status": "approval_required",
-        "approval_id": approval.id,
-        "message": f"Computer action '{action}' awaiting human approval (approval_id={approval.id}).",
-    }
+    return approval_result(
+        approval,
+        f"Computer action '{action}' awaiting human approval "
+        f"(approval_id={approval.id}).")
 
 
 @tool(
@@ -1257,11 +1317,9 @@ async def _load_mcp_tool_defs(ctx: ToolContext) -> dict[str, ToolDef]:
                         payload={"server_id": server_id, "tool_name": tool_name, "arguments": args},
                         risk_level="high",
                     )
-                    return {
-                        "status": "approval_required",
-                        "approval_id": approval.id,
-                        "message": "External MCP tool call awaits human approval.",
-                    }
+                    return approval_result(
+                        approval,
+                        "External MCP tool call awaits human approval.")
                 return handler
 
             out[tool_name] = ToolDef(
@@ -1705,6 +1763,10 @@ async def run_agent(
     spec = SPECIALISTS.get(agent_name or "") or route_agent(goal)
 
     ctx = ToolContext(db=db, org_id=org_id, user_id=user_id, role=role)
+    try:
+        ctx.mode = await get_mode(db, org_id)
+    except Exception:  # noqa: BLE001 — corrupt settings must never break a run
+        ctx.mode = DEFAULT_MODE
 
     try:
         await ctx.assert_not_stopped()
@@ -1881,6 +1943,20 @@ async def run_agent(
             steps.append(entry)
             continue
 
+        # Operating mode gate — research mode blocks external/system side
+        # effects BEFORE the handler runs (no orphan rows, honest step).
+        if (ctx.mode == "research"
+                and tdef.risk in BLOCKED_RISKS_IN_RESEARCH):
+            entry["status"] = "blocked_mode"
+            entry["result"] = {
+                "status": "blocked_mode",
+                "message": (f"Research mode: '{name}' blocked — external/"
+                            "system actions are disabled. Settings → "
+                            "Operating Mode se mode badlein."),
+            }
+            steps.append(entry)
+            continue
+
         attempts = 0
         while attempts <= MAX_TOOL_RETRIES:
             attempts += 1
@@ -2032,10 +2108,15 @@ async def run_agent(
     # 6. persist run + memory of task outcome
     run.plan = plan
     run.steps = steps
-    run.status = "blocked_approval" if any(
-        s.get("status") == "approval_required" for s in steps
-    ) else ("failed" if steps and all(s.get("status") in ("error", "unknown_tool") for s in steps)
-            else "completed")
+    if any(s.get("status") == "approval_required" for s in steps):
+        run.status = "blocked_approval"
+    elif any(s.get("status") == "blocked_mode" for s in steps):
+        run.status = "blocked"  # operating mode refused the action
+    elif steps and all(s.get("status") in ("error", "unknown_tool")
+                       for s in steps):
+        run.status = "failed"
+    else:
+        run.status = "completed"
     run.result = final_text[:8000]
     run.finished_at = datetime.now(timezone.utc)
 

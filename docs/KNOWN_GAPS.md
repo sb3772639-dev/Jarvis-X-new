@@ -789,3 +789,54 @@ template fallback) → **edit** → `send_email` **approval** → SMTP send →
 - LinkedIn/Twitter **DM outreach** nahi — sirf email.
 
 **Setup:** `docs/OUTREACH.md`.
+
+---
+
+## 35. 🟡 31-part spec audit (2026-12-16) — modes complete; baki PARTIAL list
+
+Poora codebase spec ke against read-only audit hua. **STUB/FAKE: 0** —
+har feature real backend endpoint ya real external API call karta hai
+(koi decorative button/stat nahi mila).
+
+**Is audit ke baad complete hua:**
+- 🟢 **Operating modes (Part 28)** — research / assisted / authorized.
+  Settings → Operating Mode card; change ke liye account password +
+  `org.edit`; `org.mode_changed` audit. Research mode external/system
+  tools ko handler se PEHLE `blocked_mode` se rokta hai (koi orphan row
+  nahi); authorized mode approvals auto-execute karta hai — har ek
+  `approval.auto_approved` audit ke saath, asli outcome note ke saath
+  (misal: SMTP na hone par `not_sent_no_smtp`, kabhi fake send nahi).
+  E-stop aur live-trading `authorize-live` gate is se ALAG rehte hain.
+  5 tests: `backend/tests/test_modes.py`.
+- 🟢 **4 missing dashboard pages (Part 22)** — Voice Assistant, Computer
+  Control, LinkedIn & Jobs, Logs & Reports + jobs backend (CRUD + AI CV
+  score: real answer par hi save, warna honest 422 aur score NULL).
+  9 tests: `backend/tests/test_jobs.py`. Desktop capability catalog ka
+  parity test `desktop/agent.py` ke ACTIONS dict se drift nahi hone deta.
+
+**Baki PARTIAL/MISSING (imandar list — aglay phases):**
+1. 🟡 **Trading risk caps:** consecutive-loss limit, max daily trades,
+   minimum risk:R:R, news/blackout window, duplicate-signal dedup — abhi
+   sirf maujooda risk gate (halt / drawdown / daily-loss %).
+2. 🟡 **Task Verification Engine (Part 12):** expected-vs-actual
+   verification ka koi abstraction nahi — tool confirmation ko hi "done"
+   maana jata hai.
+3. 🟡 **TTS controls (Part 3):** rate/volume/pause/resume/interrupt
+   nahi — fixed Windows SAPI voice (blocking `speak()`).
+4. 🟡 **Wake word configurable nahi** — fixed `hey_jarvis`; `--wake-word`
+   flag nahi (sensitivity `--threshold` hai).
+5. 🟡 **GUI automation (Part 14):** pyautogui / UIAutomation / OCR
+   integrate nahi — desktop agent ke 16 actions (open/type/read/file
+   ops) tak mehdood.
+6. 🟡 **Workflow engine:** queue/retries/parallel branches nahi
+   (sequential `run_workflow`); visual builder = form + raw JSON
+   textarea, drag-drop canvas nahi.
+7. 🟡 **Self-healing (Part 24):** process watchdog / auto-rollback /
+   crash-recovery nahi (AI provider fallback + mic self-heal + graceful
+   scheduler shutdown hi hai).
+8. 🟡 **LinkedIn:** job fetch / auto-apply nahi (free official API nahi
+   + platform ToS) — tracker + AI score + draft reply hi asli hai.
+9. 🟡 **YouTube:** analytics aur scheduled auto-video nahi (upload +
+   OAuth + pipeline complete hain).
+10. 🔴 **Docker build / CI run / load testing / PostgreSQL apply** —
+    #7, #8, #11, #13 me pehle se documented, abhi bhi pending.

@@ -44,6 +44,7 @@ from app.models.integrations import (  # noqa: F401
     McpServer,
     WebhookEndpoint,
 )
+from app.models.jobs import JobTracker  # noqa: F401
 from app.models.inventory import Product, StockMovement  # noqa: F401
 from app.models.social import SocialPost  # noqa: F401
 from app.models.trading import (  # noqa: F401
@@ -82,4 +83,5 @@ __all__ = [
     "DropProduct", "DropSupplier", "DropOrder", "DropResearchQuery",
     "Notification",
     "SiteMonitor", "SiteMonitorCheck", "DailySummaryLog",
+    "JobTracker",
 ]

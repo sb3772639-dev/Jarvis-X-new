@@ -42,6 +42,29 @@ export default function SettingsPage() {
   } | null>(null);
   const [tokenErr, setTokenErr] = useState("");
 
+  // Operating mode (spec Part 28): research / assisted / authorized
+  type ModeInfo = { label: string; summary: string; detail: string };
+  const [modeData, setModeData] = useState<{
+    mode: string;
+    modes: string[];
+    info: Record<string, ModeInfo>;
+  } | null>(null);
+  const [modeForm, setModeForm] = useState({ mode: "assisted", password: "" });
+  const [modeMsg, setModeMsg] = useState("");
+  const [modeErr, setModeErr] = useState("");
+  const [modeBusy, setModeBusy] = useState(false);
+
+  useEffect(() => {
+    api<{ mode: string; modes: string[]; info: Record<string, ModeInfo> }>(
+      "/orgs/mode",
+    )
+      .then((m) => {
+        setModeData(m);
+        setModeForm({ mode: m.mode, password: "" });
+      })
+      .catch(() => setModeErr("Operating mode load nahi hua."));
+  }, []);
+
   useEffect(() => {
     api<Org>("/orgs/current")
       .then((o) => {
@@ -96,11 +119,35 @@ export default function SettingsPage() {
     }
   }
 
+  async function changeMode(e: React.FormEvent) {
+    e.preventDefault();
+    setModeBusy(true);
+    setModeMsg("");
+    setModeErr("");
+    try {
+      const res = await api<{ mode: string; changed: boolean }>("/orgs/mode", {
+        method: "POST",
+        json: { mode: modeForm.mode, password: modeForm.password },
+      });
+      setModeData((d) => (d ? { ...d, mode: res.mode } : d));
+      setModeForm({ mode: res.mode, password: "" });
+      setModeMsg(
+        res.changed
+          ? `✅ Mode changed → ${res.mode}.`
+          : "Wahi mode pehle se set hai.",
+      );
+    } catch (ex) {
+      setModeErr(ex instanceof ApiError ? ex.message : "Mode change failed");
+    } finally {
+      setModeBusy(false);
+    }
+  }
+
   return (
     <div>
       <SectionTitle
         title="Settings"
-        subtitle="Organization profile, desktop agent pairing and platform info"
+        subtitle="Organization profile, operating mode (research / assisted / authorized), desktop agent pairing and platform info"
       />
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -178,6 +225,106 @@ export default function SettingsPage() {
         </Card>
 
         <div className="space-y-5">
+          {/* Operating mode (spec Part 28) */}
+          <Card>
+            <h2 className="mb-2 text-sm font-bold uppercase tracking-wider text-jx-muted">
+              Operating mode — JARVIS ke 3 modes
+            </h2>
+
+            <div className="space-y-2">
+              {(modeData?.modes ?? []).map((m) => {
+                const info = modeData?.info?.[m];
+                const active = modeData?.mode === m;
+                return (
+                  <div
+                    key={m}
+                    className={`rounded-lg border p-2.5 ${
+                      active
+                        ? "border-cyan-400/50 bg-cyan-400/5"
+                        : "border-white/10"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-white">
+                        {info?.label || m}
+                      </span>
+                      {active ? (
+                        <Badge status="active" label="current" />
+                      ) : null}
+                    </div>
+                    <p className="mt-0.5 text-xs text-jx-muted">
+                      {info?.summary}
+                    </p>
+                    <p className="mt-1 text-[11px] text-jx-muted/80">
+                      {info?.detail}
+                    </p>
+                  </div>
+                );
+              })}
+              {!modeData && (
+                <p className="text-xs text-jx-muted">Mode load ho raha hai…</p>
+              )}
+            </div>
+
+            <form
+              onSubmit={changeMode}
+              className="mt-4 space-y-3 border-t border-jx-line pt-4"
+            >
+              <SuccessNote message={modeMsg} />
+              <ErrorNote message={modeErr} />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Select
+                  label="Naya mode"
+                  value={modeForm.mode}
+                  onChange={(e) =>
+                    setModeForm({ ...modeForm, mode: e.target.value })
+                  }
+                  disabled={modeBusy || !can("org.edit")}
+                >
+                  {(modeData?.modes ?? []).map((m) => (
+                    <option key={m} value={m}>
+                      {modeData?.info?.[m]?.label || m}
+                    </option>
+                  ))}
+                </Select>
+                <Input
+                  type="password"
+                  label="Account password *"
+                  value={modeForm.password}
+                  onChange={(e) =>
+                    setModeForm({ ...modeForm, password: e.target.value })
+                  }
+                  placeholder="Mode change ke liye zaroori"
+                  autoComplete="current-password"
+                />
+              </div>
+              <div className="flex justify-end">
+                <Button
+                  type="submit"
+                  disabled={
+                    modeBusy ||
+                    !can("org.edit") ||
+                    !modeForm.password ||
+                    !modeForm.mode
+                  }
+                >
+                  {modeBusy ? "Changing…" : "Mode change karo"}
+                </Button>
+              </div>
+            </form>
+            {!can("org.edit") && (
+              <p className="mt-2 text-xs text-jx-muted">
+                Mode change requires <code>org.edit</code> (admin/owner).
+              </p>
+            )}
+            <p className="mt-3 text-xs text-jx-muted">
+              Mode sirf JARVIS (agent) par lagta hai — aap khud Approvals,
+              Social aur Trading pages se hamesha full control me ho. E-stop
+              (Ctrl+Alt+Shift+E) aur live-trading authorize-live gate hamesha
+              alag rehte hain; paper trading default hai.
+            </p>
+          </Card>
+
           {/* Desktop agent */}
           <Card>
             <h2 className="mb-2 text-sm font-bold uppercase tracking-wider text-jx-muted">

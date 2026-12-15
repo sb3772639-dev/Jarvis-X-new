@@ -18,6 +18,7 @@ type NavItem = {
 const NAV: NavItem[] = [
   { href: "/dashboard", label: "Command Center", icon: "◈", group: "AI" },
   { href: "/dashboard/chat", label: "AI Chat", icon: "💬", group: "AI" },
+  { href: "/dashboard/voice", label: "Voice Assistant", icon: "🎙", group: "AI" },
   { href: "/dashboard/agents", label: "Agents & Runs", icon: "⬡", group: "AI" },
   { href: "/dashboard/memory", label: "Memory", icon: "🧠", group: "AI", perm: "ai.chat" },
   { href: "/dashboard/approvals", label: "Approvals", icon: "⚖", group: "AI", perm: "approval.decide" },
@@ -29,9 +30,11 @@ const NAV: NavItem[] = [
   { href: "/dashboard/workflows", label: "Workflows", icon: "⚙", group: "Operations", perm: "task.view" },
   { href: "/dashboard/documents", label: "Documents", icon: "📄", group: "Operations", perm: "doc.view" },
   { href: "/dashboard/browser", label: "Browser Automation", icon: "🌐", group: "Operations" },
+  { href: "/dashboard/computer", label: "Computer Control", icon: "🖥", group: "Operations", perm: "computer.use" },
 
   { href: "/dashboard/crm", label: "CRM & Sales", icon: "◆", group: "Business", perm: "crm.view" },
   { href: "/dashboard/outreach", label: "Client Finder", icon: "🎯", group: "Business", perm: "crm.view" },
+  { href: "/dashboard/jobs", label: "LinkedIn & Jobs", icon: "💼", group: "Business", perm: "task.view" },
   { href: "/dashboard/hr", label: "HR & Recruitment", icon: "👥", group: "Business", perm: "hr.view" },
   { href: "/dashboard/finance", label: "Finance", icon: "＄", group: "Business", perm: "finance.view" },
   { href: "/dashboard/marketing", label: "Analytics", icon: "📊", group: "Business", perm: "report.view" },
@@ -41,6 +44,7 @@ const NAV: NavItem[] = [
 
   { href: "/dashboard/team", label: "Team & Roles", icon: "組織", group: "Admin", perm: "member.view" },
   { href: "/dashboard/security", label: "Security Center", icon: "🛡", group: "Admin", perm: "security.view" },
+  { href: "/dashboard/logs", label: "Logs & Reports", icon: "📜", group: "Admin", perm: "security.view" },
   { href: "/dashboard/integrations", label: "Integrations", icon: "🔗", group: "Admin", perm: "integration.view" },
   { href: "/dashboard/billing", label: "Billing & Plans", icon: "💳", group: "Admin", perm: "billing.view" },
   { href: "/dashboard/settings", label: "Settings", icon: "⚒", group: "Admin" },

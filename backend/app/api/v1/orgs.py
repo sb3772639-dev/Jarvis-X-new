@@ -13,8 +13,14 @@ from sqlalchemy import select
 from app.core.audit import record_audit
 from app.core.deps import CurrentUser, CurrentUserDep, DbSession, client_ip, require_permission
 from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from app.core.modes import DEFAULT_MODE, MODES, MODE_INFO, get_mode
 from app.core.permissions import ROLE_HIERARCHY, role_rank
-from app.core.security import create_token, hash_password, password_strength_ok
+from app.core.security import (
+    create_token,
+    hash_password,
+    password_strength_ok,
+    verify_password,
+)
 from app.models.identity import (
     Department,
     Membership,
@@ -239,6 +245,64 @@ async def update_org(
     )
     await db.commit()
     return {"updated": True, **{k: getattr(ctx.organization, k) for k in data}}
+
+
+# ------------------------------------------------------------------ operating mode
+class ModeIn(BaseModel):
+    mode: str = Field(min_length=1, max_length=20)
+    password: str = Field(min_length=1, max_length=200)
+
+
+@router.get("/mode")
+async def get_operating_mode(ctx: CurrentUserDep, db: DbSession) -> dict:
+    """Current agent operating mode + honest per-mode descriptions."""
+    mode = await get_mode(db, ctx.org_id)
+    return {
+        "mode": mode,
+        "default": DEFAULT_MODE,
+        "modes": list(MODES),
+        "info": MODE_INFO,
+    }
+
+
+@router.post("/mode")
+async def set_operating_mode(
+    body: ModeIn,
+    ctx: Annotated[CurrentUser, Depends(require_permission("org.edit"))],
+    db: DbSession,
+) -> dict:
+    """Change the operating mode. Password re-auth required — this flips
+    whether JARVIS executes side effects without per-action approval."""
+    import json as _json
+
+    if body.mode not in MODES:
+        raise ValidationFailed(
+            f"Unknown mode. Choose one of: {', '.join(MODES)}.")
+    if not verify_password(body.password, ctx.user.password_hash):
+        raise ValidationFailed(
+            "Password incorrect — mode change needs the account password.")
+    old = await get_mode(db, ctx.org_id)
+    if old == body.mode:
+        return {"mode": body.mode, "changed": False, "info": MODE_INFO}
+
+    data: dict = {}
+    if ctx.organization.settings:
+        try:
+            data = _json.loads(ctx.organization.settings) or {}
+        except (TypeError, ValueError):
+            data = {}
+    data["mode"] = body.mode
+    data["mode_changed_at"] = datetime.now(timezone.utc).isoformat()
+    data["mode_changed_by"] = ctx.user_id
+    ctx.organization.settings = _json.dumps(data)
+    await record_audit(
+        db, organization_id=ctx.org_id, action="org.mode_changed",
+        actor_user_id=ctx.user_id, actor_label=ctx.email,
+        entity="organization", entity_id=ctx.org_id,
+        detail={"from": old, "to": body.mode},
+    )
+    await db.commit()
+    return {"mode": body.mode, "changed": True, "info": MODE_INFO}
 
 
 # ------------------------------------------------------------------ departments
