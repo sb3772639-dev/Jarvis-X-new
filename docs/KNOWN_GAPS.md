@@ -392,6 +392,26 @@ WhatsApp badge. Tests: 15 PASS.
 
 ---
 
+## 29. 🟢 Gemini cloud AI — LIVE (key user ki, ~2s responses)
+
+**Kya hai:** `GEMINI_API_KEY` (Google AI Studio) `.env` me set +
+`DEFAULT_AI_PROVIDER=gemini`. Verified live: chat **1.8s**, tool-calling
+**2.1s** (pehle local Ollama 79–184s). Chain: **gemini → ollama →
+offline** — gemini down ho to local model, us par bhi ho to labeled
+offline. 429/503 par auto-retry `gemini-flash-lite-latest` par (verified:
+`gemini-3.5-flash-lite` default, `gemini-2.5-*` 404, non-lite 503).
+Health dashboard → AI Brain + Gemini row. Tests: `test_gemini.py` 12 PASS.
+
+**Known gaps (honest):**
+- Streaming nahi (single JSON response).
+- Text + tool calls sirf — image/audio input nahi.
+- Free-tier quotas Google ke; 429 → retry → Ollama hop sambhalta hai.
+- Key chat me paste hui thi — user rotate kar sakta hai (aistudio.google.com).
+
+**Setup:** `docs/AI_PROVIDERS.md`.
+
+---
+
 ## Summary table
 
 | # | Cheez | Status |
@@ -424,6 +444,7 @@ WhatsApp badge. Tests: 15 PASS.
 | 26 | In-app notifications (bell) | 🟢 Built+tested (5); 3 event hooks; email/push channels pending SMTP/service |
 | 27 | Memory/Health/Browser/Analytics pages | 🟡 Built, TS clean; Playwright BLOCKED (honest), IG/LI scopes pending |
 | 28 | WhatsApp messaging | 🟡 Flow+approval+1s honest replies tested (15); Meta Cloud API keys pending |
+| 29 | Gemini cloud AI | 🟢 LIVE — key set, ~2s chat+tools verified, chain gemini→ollama→offline (12 tests) |
 
 **Sab se zaroori 3 cheezein** (agar aage badhana ho):
 1. **Bada Ollama model** (`ollama pull qwen2.5:3b`) → AI jawab behtar ho jayega (#6).

@@ -47,6 +47,19 @@ class Settings(BaseSettings):
     openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = "gpt-4o-mini"
     anthropic_api_key: str = ""
+    # Google Gemini (AI Studio key) via the official OpenAI-compatible
+    # endpoint — fast cloud brain. Empty key = provider honestly reports
+    # not_configured and the chain falls back Ollama -> offline.
+    gemini_api_key: str = ""
+    gemini_base_url: str = (
+        "https://generativelanguage.googleapis.com/v1beta/openai"
+    )
+    # Verified 2026-12 against this account: the "-latest"/non-lite flash
+    # tiers answer 503 (high demand) and gemini-2.5-* is 404 for new
+    # users — the lite line is the one that actually responds (~2s) with
+    # working tool-calling.
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_fallback_model: str = "gemini-flash-lite-latest"  # on 429/503
 
     # ----- Voice -----
     whisper_model: str = ""

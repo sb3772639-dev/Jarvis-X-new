@@ -25,7 +25,13 @@ async def health() -> dict:
         db_ok = False
         db_error = f"{type(exc).__name__}: {exc}"
 
-    ai = {"provider": settings.default_ai_provider}
+    ai = {
+        "provider": settings.default_ai_provider,
+        "gemini": {
+            "configured": bool(settings.gemini_api_key),
+            "model": settings.gemini_model,
+        },
+    }
     try:
         import httpx
 

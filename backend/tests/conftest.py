@@ -11,6 +11,10 @@ os.environ["SECRET_KEY"] = "test-secret-key-for-unit-tests-only"
 os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-for-unit-tests-only"
 os.environ["DEFAULT_AI_PROVIDER"] = "offline"
 os.environ["COMPUTER_USE_ENABLED"] = "false"
+# Cloud AI keys must never leak into tests — a real Gemini key in
+# backend/.env would otherwise be picked up by pydantic-settings and a
+# failing provider test could hit the real network.
+os.environ["GEMINI_API_KEY"] = ""
 # Rate limits are tested explicitly with monkeypatched low values; keep the
 # shared in-memory buckets quiet for the rest of the suite.
 os.environ["RATE_LIMIT_PER_MINUTE"] = "1000000"

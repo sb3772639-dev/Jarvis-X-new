@@ -20,7 +20,11 @@ type Health = {
   env: string;
   time: string;
   database: { ok: boolean; error: string | null };
-  ai: { provider: string; ollama: boolean };
+  ai: {
+    provider: string;
+    ollama: boolean;
+    gemini?: { configured: boolean; model: string };
+  };
 };
 
 type SystemInfo = {
@@ -110,9 +114,26 @@ export default function HealthPage() {
           hint={health?.database.error ?? "sqlite/postgres"}
         />
         <StatCard
-          label="AI (Ollama)"
-          value={health?.ai.ollama ? "Online" : "Offline"}
-          hint={`provider: ${health?.ai.provider ?? "—"}`}
+          label="AI Brain"
+          value={
+            health?.ai.provider === "gemini"
+              ? health?.ai.gemini?.configured
+                ? "Gemini"
+                : "Gemini (no key)"
+              : health?.ai.ollama
+                ? "Ollama"
+                : "Offline"
+          }
+          hint={`provider: ${health?.ai.provider ?? "—"}${
+            health?.ai.provider === "gemini" && health?.ai.gemini?.model
+              ? ` · ${health.ai.gemini.model}`
+              : ""
+          }`}
+          accent={
+            health?.ai.provider === "gemini"
+              ? Boolean(health?.ai.gemini?.configured)
+              : Boolean(health?.ai.ollama)
+          }
         />
         <StatCard
           label="Environment"
@@ -140,10 +161,21 @@ export default function HealthPage() {
               />
             </li>
             <li className="flex items-center justify-between">
-              <span className="text-jx-muted">Ollama</span>
+              <span className="text-jx-muted">Ollama (local)</span>
               <Badge
                 status={health?.ai.ollama ? "ok" : "not_configured"}
                 label={health?.ai.ollama ? "reachable" : "unreachable"}
+              />
+            </li>
+            <li className="flex items-center justify-between">
+              <span className="text-jx-muted">Gemini (cloud)</span>
+              <Badge
+                status={health?.ai.gemini?.configured ? "ok" : "not_configured"}
+                label={
+                  health?.ai.gemini?.configured
+                    ? (health?.ai.gemini?.model ?? "configured")
+                    : "no key"
+                }
               />
             </li>
             <li className="flex items-center justify-between">
@@ -153,10 +185,14 @@ export default function HealthPage() {
               </span>
             </li>
           </ul>
-          {!health?.ai.ollama ? (
+          {!health?.ai.ollama &&
+          !(
+            health?.ai.provider === "gemini" &&
+            health?.ai.gemini?.configured
+          ) ? (
             <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-200">
-              Ollama band hai — AI chat degraded rahegi. Start karo:{" "}
-              <code>ollama serve</code>
+              Ollama band hai aur Gemini key nahi — AI chat degraded rahegi.{" "}
+              <code>ollama serve</code> start karo ya GEMINI_API_KEY daalo.
             </p>
           ) : null}
         </Card>

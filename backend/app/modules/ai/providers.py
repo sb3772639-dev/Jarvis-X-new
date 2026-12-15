@@ -238,6 +238,71 @@ class OpenAICompatProvider(BaseProvider):
         )
 
 
+class GeminiProvider(OpenAICompatProvider):
+    """Google Gemini through its official OpenAI-compatible endpoint.
+
+    Uses the user's Google AI Studio key. Transient overload responses
+    (429/5xx — Google frequently 503s `gemini-flash-latest` under demand)
+    are retried once with the lite model so a voice/chat answer still
+    arrives in seconds instead of failing.
+    """
+
+    name = "gemini"
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
+    ):
+        super().__init__(
+            api_key=api_key if api_key is not None else settings.gemini_api_key,
+            base_url=base_url or settings.gemini_base_url,
+            model=model or settings.gemini_model,
+        )
+
+    async def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        tools: list[dict] | None = None,
+        temperature: float = 0.4,
+        max_tokens: int = 2048,
+        timeout: float | None = None,
+    ) -> ProviderResult:
+        if not self.api_key:
+            raise RuntimeError(
+                "Gemini not configured (GEMINI_API_KEY empty — set it in "
+                "backend/.env, see docs/AI_PROVIDERS.md)."
+            )
+        primary = model or self.default_model
+        try:
+            return await super().complete(
+                messages, model=primary, tools=tools,
+                temperature=temperature, max_tokens=max_tokens, timeout=timeout,
+            )
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            alt = settings.gemini_fallback_model
+            if code in (429, 500, 502, 503, 504) and alt and alt != primary:
+                logger.warning(
+                    "Gemini %s on %s — retrying with %s", code, primary, alt,
+                )
+                result = await super().complete(
+                    messages, model=alt, tools=tools,
+                    temperature=temperature, max_tokens=max_tokens,
+                    timeout=timeout,
+                )
+                result.meta = {
+                    **(result.meta or {}),
+                    "retried_from": primary,
+                    "retry_reason": f"HTTP {code}",
+                }
+                return result
+            raise
+
+
 class OfflineFallbackProvider(BaseProvider):
     """Deterministic, clearly-labeled offline replies.
 
@@ -299,6 +364,8 @@ def get_provider(name: str | None = None) -> BaseProvider:
     requested = (name or settings.default_ai_provider or "ollama").lower()
     if requested == "ollama":
         return OllamaProvider()
+    if requested == "gemini":
+        return GeminiProvider()
     if requested in ("openai_compat", "openai", "cloud"):
         return OpenAICompatProvider()
     if requested == "offline" or requested == "echo":
@@ -312,12 +379,31 @@ async def complete_with_fallback(
     provider: str | None = None,
     **kwargs: Any,
 ) -> ProviderResult:
-    """Try the requested provider; on connection failure use offline fallback."""
+    """Try the requested provider; on failure walk the honest chain:
+    Gemini (cloud) -> local Ollama -> deterministic offline fallback.
+
+    The Ollama middle hop only runs when Gemini was actually configured
+    (real key) — an unconfigured/absent key goes straight to offline so
+    nothing ever stalls on a server that was not asked for.
+    """
     primary = get_provider(provider)
     try:
         return await primary.complete(messages, **kwargs)
     except (httpx.HTTPError, httpx.HTTPStatusError, RuntimeError, asyncio.TimeoutError, OSError) as exc:
         logger.warning("Provider %s failed (%s) — using offline fallback", primary.name, exc)
+        if primary.name == "gemini" and settings.gemini_api_key:
+            try:
+                local = await OllamaProvider().complete(messages, **kwargs)
+                local.meta = {
+                    **(local.meta or {}),
+                    "fallback_from": "gemini",
+                    "gemini_error": f"{type(exc).__name__}: {exc}",
+                }
+                logger.warning("Gemini unavailable — answer served by local Ollama")
+                return local
+            except (httpx.HTTPError, httpx.HTTPStatusError, RuntimeError,
+                    asyncio.TimeoutError, OSError) as exc2:
+                logger.warning("Ollama fallback also failed (%s)", exc2)
         fb = await OfflineFallbackProvider().complete(messages, **kwargs)
         fb.error = f"{primary.name}: {type(exc).__name__}: {exc}"
         return fb

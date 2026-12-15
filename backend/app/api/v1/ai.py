@@ -27,7 +27,7 @@ ChatDep = Annotated[CurrentUser, Depends(require_permission("ai.chat"))]
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     conversation_id: str | None = None
-    provider: str | None = None  # ollama | openai_compat | offline
+    provider: str | None = None  # gemini | ollama | openai_compat | offline
     agent: str | None = None     # force a specialist agent
 
 
@@ -122,6 +122,18 @@ async def provider_status(ctx: ChatDep) -> dict:
             "base_url": settings.openai_base_url,
             "model": settings.openai_model,
             "healthy": bool(settings.openai_api_key),
+        },
+        "gemini": {
+            "configured": bool(settings.gemini_api_key),
+            "base_url": settings.gemini_base_url,
+            "model": settings.gemini_model,
+            "fallback_model": settings.gemini_fallback_model,
+            "healthy": bool(settings.gemini_api_key),
+            "hint": (
+                None if settings.gemini_api_key else
+                "Set GEMINI_API_KEY (Google AI Studio key) in backend/.env "
+                "then restart — see docs/AI_PROVIDERS.md."
+            ),
         },
         "anthropic": {"configured": bool(settings.anthropic_api_key)},
         "offline_fallback": {
