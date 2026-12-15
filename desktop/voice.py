@@ -249,7 +249,10 @@ def start_tray(server: str, token: str) -> bool:
         def _estop(icon, item) -> None:  # noqa: ANN001 — pystray signature
             logger.info("%s", post_emergency_stop(server, token, "tray menu"))
 
-        def _mute_title() -> str:
+        def _mute_title(_item=None) -> str:
+            # pystray evaluates a callable menu title as self._text(self)
+            # — it passes the MenuItem, so accept (and ignore) it.
+            # (Observed crash 2026-12-15: TypeError taking 0 args.)
             return "Unmute mic" if _CTRL["muted"] else "Mute mic"
 
         def _dashboard(icon, item) -> None:  # noqa: ANN001
@@ -386,8 +389,15 @@ def record_command(stream, rate: int, *, noise: float, prefix: bytes = b"",
     `prefix` (wake tail + calibration + chime ring-down) is prepended so
     no audio is ever lost; `noise` comes from `_calibrate` and sets the
     speech threshold. Returns (audio, seconds_of_detected_speech).
+
+    The floor is 60 (not 150): this mic delivers a speaking voice at
+    RMS ~50-200 (measured from saved wake WAVs 2026-12-15 — a command
+    with per-second RMS 49/46/201/70 only crossed 150 for 0.3s, which
+    then skipped STT entirely and the command was silently lost).
+    Ambient noise on the same mic measures RMS 4-30, so 60 still clears
+    the room.
     """
-    threshold = max(150.0, noise * 3.0)
+    threshold = max(60.0, noise * 3.0)
     frames: list[bytes] = [prefix] if prefix else []
     t0 = time.time()
     started = False
@@ -614,7 +624,7 @@ def chime() -> None:
 # Google's free recognizer is English-first; a Roman-Urdu speaker's spoken
 # Urdu/Hindi often comes back empty on en-US. Try a small cascade and take
 # the first transcription that understands the audio.
-STT_LANG_CASCADE = ("en-US", "ur-PK", "hi-IN")
+STT_LANG_CASCADE = ("en-US", "en-PK", "ur-PK", "hi-IN")
 
 
 def _looks_like_speech(text: str) -> bool:
@@ -635,6 +645,29 @@ def _locale_for(lang: str) -> str | None:
     return "ur" if lang.lower().startswith("ur") else None
 
 
+def _autogain(pcm: bytes) -> bytes:
+    """Amplify quiet mic audio before STT (never above int16).
+
+    Measured on this machine: a speaking voice peaks at ~1500 (RMS
+    ~100) — Google's recognizer often returns nothing for audio that
+    quiet. Target peak ~8000 (still -12 dBFS headroom, no clipping of
+    the original signal's shape); quiet noise is boosted too but stays
+    far below speech after the gain cap.
+    """
+    import numpy as np
+
+    a = np.frombuffer(pcm, dtype=np.int16)
+    if a.size == 0:
+        return pcm
+    peak = int(np.max(np.abs(a)))
+    if peak == 0 or peak >= 4000:          # loud enough already
+        return pcm
+    gain = min(8000.0 / peak, 8.0)
+    out = np.clip(a.astype(np.float32) * gain,
+                  -32768, 32767).astype(np.int16)
+    return out.tobytes()
+
+
 def transcribe(pcm: bytes, rate: int, language: str) -> tuple[str, str]:
     """Transcribe with language fallback. Returns (text, language_used).
 
@@ -645,6 +678,7 @@ def transcribe(pcm: bytes, rate: int, language: str) -> tuple[str, str]:
 
     if not pcm or len(pcm) < rate:      # less than a second of audio
         return "", language
+    pcm = _autogain(pcm)                # quiet mic -> boost for Google
     rec = sr.Recognizer()
     rec.operation_timeout = 20           # never hang forever on the network
     audio = sr.AudioData(pcm, rate, 2)
@@ -814,6 +848,26 @@ def local_command(text: str, used_lang: str) -> str | None:
                                 "sun raha ho", "can you hear me")):
             return _say_lang(used_lang, "Yes — loud and clear.",
                              "Ji, bilkul sun raha hoon.")
+        if any(p in t for p in ("who are you", "what are you",
+                                "tum kaun ho", "aap kaun hain")):
+            return _say_lang(
+                used_lang,
+                "I am JARVIS, your desktop assistant.",
+                "Main JARVIS hoon, aapka desktop assistant.")
+        if any(p in t for p in ("what can you do", "what do you do",
+                                "kya kar sakte ho", "kya kar sakte hain")):
+            return _say_lang(
+                used_lang,
+                "I open your apps and websites, check tasks and leads, "
+                "and answer questions.",
+                "Main aapke apps aur websites kholta hoon, tasks aur "
+                "leads batata hoon, aur sawalat ka jawab deta hoon.")
+        if any(p in t for p in ("goodbye", "bye bye", "khuda hafiz",
+                                "allah hafiz")):
+            return _say_lang(
+                used_lang,
+                "Goodbye — I am here when you need me.",
+                "Khuda hafiz — jab zaroorat ho, main yahin hoon.")
         if any(p in t for p in ("time kya hua", "what's the time",
                                 "what is the time", "kitne baje",
                                 "waqt kya", "\u0648\u0642\u062a \u06a9\u06cc\u0627")):
@@ -968,11 +1022,20 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                     # 8s wait ki zaroorat nahi — waise bhi STT skip hoga.
                     max_seconds=0.01 if pre_text else max_seconds)
                 _save_wake_audio(pcm, rate, "pre" if pre_text else "cmd")
-                if speech_s < 0.8 and not pre_pcm:
+                if speech_s < 0.4 and not pre_pcm:
                     # Echo tail / noise, not a command â€” don't waste a
                     # network round trip where Google hallucinates junk.
+                    # 0.4s (was 0.8): a quick "hello" is only ~0.5s of
+                    # speech at this mic's low gain.
                     logger.info("capture too short (%.1fs of speech) â€” skipping STT",
                                 speech_s)
+                    if use_tts:
+                        # Chup rehna user ko lagta hai "bola hi nahi" —
+                        # seedha bolen ke dobara bolen (drain apni awaz
+                        # ka echo wake dobara na kare).
+                        speak("Sorry, I did not catch that. "
+                              "Please say it again.")
+                        _drain(stream, 3.0)
                     if once:
                         break
                     continue
@@ -1115,10 +1178,33 @@ def self_test() -> int:
 
     def mic_check() -> str:
         pa, stream, rate = open_mic()
-        stream.read(CHUNK, exception_on_overflow=False)
-        stream.close()
-        pa.terminate()
-        return f"{rate} Hz"
+        try:
+            import numpy as np
+
+            peak, total, n = 0, 0.0, 0
+            t0 = time.time()
+            while time.time() - t0 < 2.0:
+                pcm = stream.read(CHUNK, exception_on_overflow=False)
+                arr = np.frombuffer(pcm, dtype=np.int16)
+                if arr.size:
+                    peak = max(peak, int(np.max(np.abs(arr))))
+                    total += float(np.sqrt(np.mean(
+                        arr.astype(np.float32) ** 2)))
+                    n += 1
+        finally:
+            stream.close()
+            pa.terminate()
+        avg = total / max(n, 1)
+        # A speaking voice on this machine measured peak ~1500 and was
+        # transcribed fine; SAPI-clear speech is ~30000. Below 800 the
+        # user is too far from the mic or Windows input gain is low.
+        if peak < 800:
+            level = (f"TOO QUIET (peak {peak}) — Windows Sound > Input "
+                     "me mic Volume 100 aur +20dB Boost lagayen, aur "
+                     "check karte waqt BOLTE rahein")
+        else:
+            level = f"levels OK (peak {peak}, noise RMS {avg:.0f})"
+        return f"{rate} Hz, {level}"
 
     def stt_check() -> str:
         import speech_recognition as sr  # noqa: F401
@@ -1194,7 +1280,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.text:
         # Bypass mic + wake word â€” direct command path (also the test hook).
         logger.info("text command: %s", args.text)
-        reply = run_command_on_server(server, token, args.text)
+        # Same order as the live loop: local fast path first (0 seconds),
+        # server only when the command really needs the AI.
+        fast = local_command(args.text, args.lang or "en-US")
+        if fast is not None:
+            logger.info("local reply: %s", fast)
+            reply = fast
+        else:
+            reply = run_command_on_server(server, token, args.text)
         logger.info("reply: %s", reply)
         if args.no_speak:
             print(reply)

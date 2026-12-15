@@ -515,6 +515,62 @@ before-hour no-op).
 
 ---
 
+## 34. 🟢 Voice latency + capture fixes (2026-12-15/16)
+
+**Kya hua tha (user complaint):** "bhut time lag rha hai" + "jo bolo ya
+nahi kar rh" (bola kuch aur command chali hi nahi).
+
+**Root causes — asli WAV files analyze karke pakde** (`wake_20261215_190814_cmd.wav`):
+1. **Capture threshold bahut high tha:** `max(150, noise*3)` — aapki mic
+   speaking peak ~1500 (SAPI-clear speech ~30000 = 20x kam). Result: 5.6s
+   me sirf **0.32s** speech count hui → `speech_s < 0.8` gate ne STT ko
+   **chupke se skip** kar diya → command gayab, koi jawab nahi.
+2. **Doosra LLM call (language rewrite):** Roman Urdu sawal par
+   orchestrator pehle "generation language" decide karne doosra Gemini
+   call karta tha → latency **double** (2 × 6-16s network).
+
+**Fixes (sab tested):**
+- Capture floor **150 → 60**, skip gate **0.8 → 0.4** — us asli lost
+  WAV par speech **0.32s → 1.04s** (gate ab pass, STT chalega).
+- `_autogain()` — peak < 4000 hone par audio ko ~8000 tak boost (cap 8x);
+  quiet speech (peak 1504) Google ko **bina boost ke bhi** samajh aati
+  hai (SAPI control test se prove: endpoint perfect hai, sirf mic low hai).
+- STT cascade me **`en-PK`** added (Pakistani accent): `en-US, en-PK,
+  ur-PK, hi-IN`.
+- **Too-short path ab bol kar batata hai** ("Sorry, I did not catch
+  that...") — chupke se command nahi ghumti (echo-drain ke saath).
+- **Orchestrator:** primary = Gemini + key ho to `generation_language`
+  seedha target (roman_ur) — **2nd rewrite call skip** (6-16s bachte hain);
+  step-5b safety net wrong-language/fallback par phir bhi chalta hai.
+- `--text` test hook ab **live loop jaisa** local-first chalta hai.
+- `--self-test` mic **level** batata hai (peak < 800 = "TOO QUIET" +
+  Windows Sound settings hint) — sirf rate nahi.
+
+**Latency honest numbers (is machine par mape gaye):**
+- Local reply (greeting/apps/tasks/math-chats): **0 LLM calls, ~0s**
+  (sirf TTS speak time).
+- AI question → **1 Gemini call = 6–16s** (network: DNS 2.9s, TTFB 13s
+  mape gaye; Ollama cold 37s — isliye Gemini primary hai). TTS + 5s.
+- Sub-second AI jawab **network se impossible** — honest ceiling.
+
+Tests: `test_voice_controls.py` + `test_desktop.py` 21 PASS (6 naye:
+quiet-voice capture, room-noise ignore, autogain, local chitchat ×2) +
+`test_voice.py/test_voice_replies.py/test_language.py` 41 PASS total.
+
+**Known gaps (honest):**
+- Asli mic round-trip (speak → wake → STT → jawab) user ki awaz se hi
+  test ho sakta — automation se speaker-loopback nahi (#19).
+- Google STT (free) internet par depend; offline nahi.
+- Sub-second AI reply network ki wajah se mumkin nahi (upar numbers).
+- Windows par **intermittent**: venv python ke saath system-python
+  "child" (same args) dikhta hai (venv parent = idle wrapper, child =
+  active worker). Functional impact **0** — ek hi active listener
+  (voice.log single cadence) aur port par ek hi backend; OS-level
+  diagnostic (sitecustomize spawn-trace) se bhi capture nahi hua,
+  root cause unresolved.
+
+---
+
 ## Summary table
 
 | # | Cheez | Status |
@@ -552,6 +608,7 @@ before-hour no-op).
 | 31 | Streaming chat (SSE) | 🟢 Native stream (Gemini/Ollama/offline) + fallback-always-replies + live UI (9 tests); tools sirf non-stream par |
 | 32 | Voice controls (tray/mute/PTT/e-stop) | 🟢 Tray + 3 global hotkeys + history + activate-only e-stop (7+tests); hold-to-talk nahi |
 | 33 | Proactive monitors | 🟢 Uptime probes + change-notifications + daily summary exactly-once (10 tests); e-stop se nahi rukta (documented) |
+| 34 | Voice latency + capture fixes | 🟢 Threshold/autogain/gate fixes proven on real lost WAV (0.32s→1.04s), 2nd LLM call skip (halved), mic-level self-test (41 tests); mic level user ka low — Windows boost hint built-in |
 
 **Sab se zaroori 3 cheezein** (agar aage badhana ho):
 1. **Bada Ollama model** (`ollama pull qwen2.5:3b`) → AI jawab behtar ho jayega (#6).

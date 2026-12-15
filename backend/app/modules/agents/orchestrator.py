@@ -1765,7 +1765,21 @@ async def run_agent(
     # (A 2026-12-13 voice test tried generating Roman Urdu directly for
     # spoken replies to save the rewrite call: qwen2.5:3b produced Urdu
     # script gibberish every time — speed is not worth a broken answer.)
-    generation_language = "en" if language in ("roman_ur", "ur") else language
+    # EXCEPTION: Gemini writes Roman Urdu natively and correctly, so with
+    # Gemini as the primary provider we ask for the target language
+    # directly and skip the second (rewrite) round-trip — measured
+    # 6-16s per call on this network, so halving the calls matters.
+    # The step-5b safety net still runs if the answer comes back in the
+    # wrong language (e.g. a mid-run fallback to Ollama).
+    if language in ("roman_ur", "ur"):
+        from app.core.config import settings as _settings
+
+        _primary = (provider or _settings.default_ai_provider or "").lower()
+        _direct_target = (_primary == "gemini"
+                          and bool(_settings.gemini_api_key))
+        generation_language = language if _direct_target else "en"
+    else:
+        generation_language = language
 
     messages: list[dict[str, str]] = [
         {"role": "system", "content": (
