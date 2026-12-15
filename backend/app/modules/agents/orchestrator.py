@@ -159,6 +159,35 @@ SPECIALISTS: dict[str, AgentSpec] = {
         triggers=("security", "audit", "suspicious", "emergency", "stop"),
         tools=("audit_tail", "emergency_stop_status"),
     ),
+    "trading": AgentSpec(
+        name="trading",
+        display_name="Trading Department Agent",
+        description=(
+            "Paper-first trading: status, signals, backtests, risk limits. "
+            "Never promises profit; live trading stays owner-gated."),
+        system_prompt=(
+            "You are the trading department assistant. Report only recorded "
+            "paper data and computed stats. Never predict prices, never "
+            "promise returns, and remind that live trading requires owner "
+            "authorization."),
+        triggers=("trading", "mnq", "signal", "backtest", "position",
+                  "paper trading", "risk limit", "drawdown"),
+        tools=("trading_status",),
+    ),
+    "dropshipping": AgentSpec(
+        name="dropshipping",
+        display_name="Dropshipping Department Agent",
+        description=(
+            "Product research, margins, suppliers, orders and Shopify "
+            "connection status (honest not_configured)."),
+        system_prompt=(
+            "You are the dropshipping assistant. Compute margins from "
+            "explicit inputs, label demo research data as demo, and never "
+            "invent sales or supplier reliability."),
+        triggers=("dropship", "dropshipping", "shopify", "supplier",
+                  "margin", "store orders"),
+        tools=("dropship_status",),
+    ),
 }
 
 
@@ -215,6 +244,14 @@ async def request_approval(
     )
     ctx.db.add(approval)
     ctx.approvals_created.append(approval.id)
+    # in-app bell for approvers (same flush — no separate transaction)
+    from app.modules.notifications import notify
+
+    await notify(
+        ctx.db, organization_id=ctx.org_id, kind="approval",
+        title=f"Approval needed: {action}",
+        body=f"Target: {target} (risk: {risk_level})",
+        link="/dashboard/approvals")
     await ctx.db.flush()
     return approval
 
@@ -404,6 +441,96 @@ async def t_find_clients(ctx: ToolContext, query: str,
     from app.modules.outreach import find_clients
 
     return await find_clients(query, location, limit=5)
+
+
+@tool(
+    "trading_status",
+    "Paper trading status: accounts equity, risk limits/halt, open "
+    "positions, recent signals (read-only, honest — no predictions).",
+    _obj({}),
+    risk="safe",
+)
+async def t_trading_status(ctx: ToolContext) -> dict:
+    from sqlalchemy import func
+
+    from app.models.trading import (
+        TradingAccount,
+        TradingPosition,
+        TradingSignal,
+    )
+    from app.modules.trading import get_or_create_limits
+
+    limits = await get_or_create_limits(ctx.db, ctx.org_id)
+    accts = (await ctx.db.scalars(
+        select(TradingAccount).where(
+            TradingAccount.organization_id == ctx.org_id)
+        .order_by(TradingAccount.created_at.desc()).limit(5))).all()
+    open_pos = (await ctx.db.scalars(
+        select(TradingPosition).where(
+            TradingPosition.organization_id == ctx.org_id,
+            TradingPosition.status == "open"))).all()
+    closed = (await ctx.db.scalar(
+        select(func.count()).select_from(TradingPosition).where(
+            TradingPosition.organization_id == ctx.org_id,
+            TradingPosition.status == "closed"))) or 0
+    last_sig = (await ctx.db.scalars(
+        select(TradingSignal).where(
+            TradingSignal.organization_id == ctx.org_id)
+        .order_by(TradingSignal.created_at.desc()).limit(1))).first()
+    return {
+        "mode": "paper (live disabled until owner enables)" if not
+        limits.live_trading_enabled else "live ENABLED",
+        "halted": limits.halted,
+        "halt_reason": limits.halt_reason,
+        "accounts": [{"name": a.name, "instrument": a.instrument,
+                      "equity_usd": a.equity_usd} for a in accts],
+        "open_positions": len(open_pos),
+        "closed_trades": int(closed),
+        "daily_pnl_usd": limits.daily_realized_pnl_usd,
+        "last_signal": ({"direction": last_sig.direction,
+                         "price": last_sig.price,
+                         "source": last_sig.source}
+                        if last_sig else None),
+        "note": "Paper data only — no profit promises.",
+    }
+
+
+@tool(
+    "dropship_status",
+    "Dropshipping status: product/order counts + Shopify connection "
+    "honesty (not_configured until backend keys exist).",
+    _obj({}),
+    risk="safe",
+)
+async def t_dropship_status(ctx: ToolContext) -> dict:
+    from sqlalchemy import func
+
+    from app.models.dropship import DropOrder, DropProduct, DropSupplier
+    from app.modules.shopify import status as shopify_status
+
+    async def count(model) -> int:
+        return int((await ctx.db.scalar(
+            select(func.count()).select_from(model).where(
+                model.organization_id == ctx.org_id))) or 0)
+
+    products = await count(DropProduct)
+    suppliers = await count(DropSupplier)
+    orders = await count(DropOrder)
+    open_orders = int((await ctx.db.scalar(
+        select(func.count()).select_from(DropOrder).where(
+            DropOrder.organization_id == ctx.org_id,
+            DropOrder.status.notin_(("fulfilled", "cancelled", "refunded")))
+    )) or 0)
+    shop = shopify_status()
+    return {
+        "products": products,
+        "suppliers": suppliers,
+        "orders_total": orders,
+        "orders_open": open_orders,
+        "shopify": shop["status"],
+        "shopify_hint": shop["hint"],
+        "note": "Counts from your records only — no invented sales.",
+    }
 
 
 @tool(
@@ -1149,6 +1276,10 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
                               "directory dikhao")):
         return "computer_control", {"action": "list_dir", "target": str(Path.home())}
     rules: list[tuple[tuple[str, ...], str, dict]] = [
+        (("trading", "mnq", "signal", "backtest", "paper trading",
+          "drawdown"), "trading_status", {}),
+        (("dropship", "dropshipping", "shopify", "supplier"),
+         "dropship_status", {}),
         (("invoice", "bill", "finance", "revenue", "paisa"), "financial_summary", {}),
         (("lead", "pipeline", "sales", "deal"), "crm_summary", {}),
         (("employee", "headcount", "leave", "chutti", "hr"), "hr_summary", {}),
@@ -1167,6 +1298,7 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
                 "company_overview", "list_tasks", "create_task", "list_products",
                 "send_email", "computer_control", "audit_tail", "emergency_stop_status",
                 "draft_job_reply", "draft_followup",
+                "trading_status", "dropship_status",
             )
             if name in TOOLS and (name in spec.tools or name in always_allowed):
                 return name, args
@@ -1235,6 +1367,37 @@ def _voice_instant_reply(steps: list[dict], language: str) -> str | None:
         out = r.get("outstanding_total", 0)
         return (f"Outstanding invoices: {out}. Counts: {parts}." if en
                 else f"Baaqi invoices {out} hain. Counts: {parts}.")
+
+    if name == "trading_status" and isinstance(r, dict):
+        accts = r.get("accounts") or []
+        equity = sum(float(a.get("equity_usd") or 0) for a in accts)
+        halt = " HALTED: " + str(r.get("halt_reason")) if r.get("halted") else ""
+        sig = r.get("last_signal")
+        sig_txt = (f". Last signal {sig['direction']} at {sig['price']}"
+                   f" ({sig['source']})" if sig else "")
+        return (
+            f"Trading is paper mode. Equity {equity:.2f} dollars, "
+            f"{r.get('open_positions', 0)} open positions, "
+            f"{r.get('closed_trades', 0)} closed trades, "
+            f"daily PnL {r.get('daily_pnl_usd', 0)}{halt}{sig_txt}."
+            if en else
+            f"Trading paper mode me hai. Equity {equity:.2f} dollar, "
+            f"{r.get('open_positions', 0)} open positions, "
+            f"{r.get('closed_trades', 0)} trades band, daily PnL "
+            f"{r.get('daily_pnl_usd', 0)}{halt}{sig_txt}.")
+
+    if name == "dropship_status" and isinstance(r, dict):
+        shop = r.get("shopify", "not_configured")
+        shop_txt = ("Shopify connected." if shop == "configured"
+                    else "Shopify not configured.")
+        return (
+            f"Dropshipping: {r.get('products', 0)} products, "
+            f"{r.get('suppliers', 0)} suppliers, "
+            f"{r.get('orders_open', 0)} open orders. {shop_txt}"
+            if en else
+            f"Dropshipping: {r.get('products', 0)} products, "
+            f"{r.get('suppliers', 0)} suppliers, "
+            f"{r.get('orders_open', 0)} open orders. {shop_txt}")
 
     if name == "hr_summary" and isinstance(r, dict):
         by = r.get("employees_by_status") or {}

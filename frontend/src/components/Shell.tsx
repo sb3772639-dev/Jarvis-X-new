@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { useAuth } from "@/lib/auth";
+import NotificationBell from "@/components/NotificationBell";
 
 type NavItem = {
   href: string;
@@ -18,18 +19,24 @@ const NAV: NavItem[] = [
   { href: "/dashboard", label: "Command Center", icon: "◈", group: "AI" },
   { href: "/dashboard/chat", label: "AI Chat", icon: "💬", group: "AI" },
   { href: "/dashboard/agents", label: "Agents & Runs", icon: "⬡", group: "AI" },
+  { href: "/dashboard/memory", label: "Memory", icon: "🧠", group: "AI", perm: "ai.chat" },
   { href: "/dashboard/approvals", label: "Approvals", icon: "⚖", group: "AI", perm: "approval.decide" },
+  { href: "/dashboard/notifications", label: "Notifications", icon: "🔔", group: "AI" },
   { href: "/dashboard/video", label: "Video Automation", icon: "🎬", group: "AI", perm: "video.create" },
   { href: "/dashboard/social", label: "Social Media", icon: "📣", group: "AI", perm: "social.create" },
 
   { href: "/dashboard/tasks", label: "Tasks & Projects", icon: "☑", group: "Operations", perm: "task.view" },
   { href: "/dashboard/workflows", label: "Workflows", icon: "⚙", group: "Operations", perm: "task.view" },
   { href: "/dashboard/documents", label: "Documents", icon: "📄", group: "Operations", perm: "doc.view" },
+  { href: "/dashboard/browser", label: "Browser Automation", icon: "🌐", group: "Operations" },
 
   { href: "/dashboard/crm", label: "CRM & Sales", icon: "◆", group: "Business", perm: "crm.view" },
   { href: "/dashboard/outreach", label: "Client Finder", icon: "🎯", group: "Business", perm: "crm.view" },
   { href: "/dashboard/hr", label: "HR & Recruitment", icon: "👥", group: "Business", perm: "hr.view" },
   { href: "/dashboard/finance", label: "Finance", icon: "＄", group: "Business", perm: "finance.view" },
+  { href: "/dashboard/marketing", label: "Analytics", icon: "📊", group: "Business", perm: "report.view" },
+  { href: "/dashboard/trading", label: "Trading", icon: "📈", group: "Business", perm: "trading.view" },
+  { href: "/dashboard/dropship", label: "Dropshipping", icon: "🛍", group: "Business", perm: "dropship.view" },
   { href: "/dashboard/inventory", label: "Inventory", icon: "▣", group: "Business", perm: "inventory.view" },
 
   { href: "/dashboard/team", label: "Team & Roles", icon: "組織", group: "Admin", perm: "member.view" },
@@ -37,6 +44,7 @@ const NAV: NavItem[] = [
   { href: "/dashboard/integrations", label: "Integrations", icon: "🔗", group: "Admin", perm: "integration.view" },
   { href: "/dashboard/billing", label: "Billing & Plans", icon: "💳", group: "Admin", perm: "billing.view" },
   { href: "/dashboard/settings", label: "Settings", icon: "⚒", group: "Admin" },
+  { href: "/dashboard/health", label: "System Health", icon: "🩺", group: "Admin" },
 ];
 
 export default function Shell({ children }: { children: ReactNode }) {
@@ -157,6 +165,8 @@ export default function Shell({ children }: { children: ReactNode }) {
             </div>
           </div>
 
+          <div className="flex items-center gap-2">
+            <NotificationBell />
           <div className="relative">
             <button
               className="jx-btn jx-btn-ghost !py-1.5"
@@ -192,6 +202,7 @@ export default function Shell({ children }: { children: ReactNode }) {
                 </button>
               </div>
             )}
+          </div>
           </div>
         </header>
 

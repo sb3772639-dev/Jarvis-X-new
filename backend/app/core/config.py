@@ -87,14 +87,18 @@ class Settings(BaseSettings):
     hunter_api_key: str = ""               # hunter.io — 50 free searches/mo
     google_places_api_key: str = ""        # Google Places — free monthly credit
 
+    # ----- Trading (paper default; live needs broker key + owner approval) -----
+    broker_api_key: str = ""               # empty = live orders honestly blocked
+    broker_api_secret: str = ""
+
+    # ----- Shopify Admin API (never exposed to the frontend) -----
+    shopify_store_domain: str = ""         # e.g. your-store.myshopify.com
+    shopify_admin_token: str = ""          # Custom App Admin API token
+    shopify_api_key: str = ""              # public key for webhook verify
+
     # ----- Desktop agent -----
     desktop_agent_token: str = ""
     computer_use_enabled: bool = False
-
-    # ----- Workflow scheduler (daily / interval auto-runs) -----
-    scheduler_enabled: bool = True
-    scheduler_interval_sec: int = 60      # how often due workflows are checked
-    scheduler_max_runs_per_tick: int = 10  # safety cap per tick
 
     # ----- Workflow scheduler (daily / interval auto-runs) -----
     scheduler_enabled: bool = True

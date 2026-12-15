@@ -291,6 +291,84 @@ message likho"*.
 
 ---
 
+## 24. 🟡 Trading department — paper complete, live broker adapter pending
+
+**Kya hai:** Poora trading department bana hai — 8 tables, 16 API
+endpoints, EMA/RSI signals, risk limits + sticky halt, paper execution,
+position auto-monitor (60s scheduler), backtest, journals, aur Trading
+dashboard page (6 tabs). Market data Yahoo free se (`source: yahoo`)
+labelled demo fallback ke saath. Tests: 22 PASS + voice instant replies.
+
+**Kya nahi hai:**
+- **Live broker adapter nahi juda** — `BROKER_API_KEY` daalne ke baad bhi
+  real broker (Alpaca/Binance/waghera) ka API client abhi nahi hai; live
+  path abhi honestly `BLOCKED` rehta hai. Broker chunne ke baad adapter.
+- **ML price prediction jaan-boojh ke nahi** (honesty rule) — signal
+  EMA/RSI compute hai, forecast nahi.
+- Yahoo free tier par rate-limit ho sakta hai (429 → demo fallback).
+
+**Setup:** `docs/TRADING.md`.
+
+---
+
+## 25. 🟡 Dropshipping + Shopify — flow complete, live keys/demo-data pending
+
+**Kya hai:** 4 tables, 14 API endpoints, margin calculator (explicit
+inputs se computed, `margin_source: computed`), product research
+(DummyJSON **demo-labeled**), supplier manual verification, order state
+machine guards (`fulfillment_confirmed` / `refund_requested` audits), 5-tab
+Dropshipping page, `dropship_status` voice tool. Tests: 12 PASS.
+
+**Kya nahi hai:**
+- **Research data demo hai** — DummyJSON real market demand nahi hai.
+  Asli research ke liye paid API chahiye (key nahi invent hui).
+- **Shopify `not_configured`** — `SHOPIFY_STORE_DOMAIN` +
+  `SHOPIFY_ADMIN_TOKEN` `.env` mein nahi hain. Keys aate hi live store
+  data chalega (guide `docs/SHOPIFY.md`).
+- Supplier auto-verification nahi (sirf manual `verified_manually`).
+- Shopify webhooks / multi-store / product-push nahi.
+
+**Setup:** `docs/DROPSHIPPING.md` + `docs/SHOPIFY.md`.
+
+---
+
+## 26. 🟢 Notifications (in-app bell) — built, external channels nahi
+
+**Kya hai:** `notifications` table + list/unread-count/mark-read API +
+topbar **🔔 bell** (30s refresh, unread badge, dropdown) + full
+Notifications page. Events wired: **approval request**, **emergency-stop
+on/off**, **trading risk halt**. Per-user + broadcast rows; apni hi
+notifications mark hoti hain (doosron ki nahi). Tests: 5 PASS.
+
+**Kya nahi hai:**
+- **Email/SMS/push nahi** — sirf in-app. Email ke liye SMTP chahiye
+  (#5), push ke liye service worker + VAPID (future).
+- Har event ka notification nahi — sirf upar wale 3 hooks (baaki
+  departments ke hooks baad me).
+- Real-time WebSocket nahi — 30s polling.
+
+---
+
+## 27. 🟡 Naye dashboard pages — browser automation BLOCKED (honest)
+
+**Kya hai:** Ab pages hain: **Memory** (inspect/correct/delete AI memory,
+per-user), **System Health** (15s auto-refresh live backend/db/Ollama
+probes + hardware info), **Browser Automation** (capability status +
+computer-control approvals), **Marketing & Analytics** (finance + social
+real aggregates), **Notifications** (#26). Nav + permissions wired;
+TypeScript 0 errors.
+
+**Kya nahi hai:**
+- **Playwright installed nahi** → web-driver crawling/form-filling
+  honestly **BLOCKED** (page exact install command dikhata hai; koi
+  fake button nahi). Desktop-control path (approved PC actions) available
+  hai.
+- Browser page sirf approval history dikhata hai — live job polling
+  desktop agent karta hai (`desktop/agent.py`).
+- Analytics me Instagram/LinkedIn metrics scopes pending (#22).
+
+---
+
 ## Summary table
 
 | # | Cheez | Status |
@@ -318,6 +396,10 @@ message likho"*.
 | 21 | Content scheduler (auto-publish) | 🟢 Approved + due post khud publish; emergency-stop honored; tested |
 | 22 | Social analytics | 🟡 FB/X real metrics; IG/LI scopes pending; no weekly report yet |
 | 23 | Client Finder + Outreach | 🟡 Flow complete+tested; Places/Hunter/SMTP keys pending; follow-up = reminder task only |
+| 24 | Trading department | 🟡 Paper complete+tested (22 tests); live broker adapter pending keys/choice |
+| 25 | Dropshipping + Shopify | 🟡 Flow complete+tested (12); research demo-labeled; Shopify keys pending |
+| 26 | In-app notifications (bell) | 🟢 Built+tested (5); 3 event hooks; email/push channels pending SMTP/service |
+| 27 | Memory/Health/Browser/Analytics pages | 🟡 Built, TS clean; Playwright BLOCKED (honest), IG/LI scopes pending |
 
 **Sab se zaroori 3 cheezein** (agar aage badhana ho):
 1. **Bada Ollama model** (`ollama pull qwen2.5:3b`) → AI jawab behtar ho jayega (#6).

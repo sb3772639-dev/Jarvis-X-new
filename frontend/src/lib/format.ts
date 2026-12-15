@@ -106,6 +106,27 @@ export const STATUS_COLORS: Record<string, string> = {
   ok: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
   not_supported: "bg-slate-500/15 text-slate-400 border-slate-500/40",
   scheduled: "bg-sky-500/15 text-sky-300 border-sky-500/40",
+  // trading
+  filled: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+  submitted: "bg-sky-500/15 text-sky-300 border-sky-500/40",
+  pending_approval: "bg-amber-500/15 text-amber-300 border-amber-500/40",
+  paper: "bg-cyan-500/15 text-cyan-300 border-cyan-500/40",
+  live: "bg-amber-500/15 text-amber-300 border-amber-500/40",
+  halted: "bg-red-500/15 text-red-300 border-red-500/40",
+  long: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+  short: "bg-red-500/15 text-red-300 border-red-500/40",
+  no_signal: "bg-slate-500/15 text-slate-400 border-slate-500/40",
+  yahoo: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+  demo: "bg-amber-500/15 text-amber-300 border-amber-500/40",
+  // dropshipping
+  researching: "bg-sky-500/15 text-sky-300 border-sky-500/40",
+  selected: "bg-cyan-500/15 text-cyan-300 border-cyan-500/40",
+  listed: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+  ordered_from_supplier: "bg-sky-500/15 text-sky-300 border-sky-500/40",
+  shipped: "bg-violet-500/15 text-violet-300 border-violet-500/40",
+  refund_requested: "bg-amber-500/15 text-amber-300 border-amber-500/40",
+  refunded: "bg-slate-500/15 text-slate-400 border-slate-500/40",
+  verified_manually: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
 };
 
 export function statusClass(status: string): string {

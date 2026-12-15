@@ -292,6 +292,18 @@ async def tick(now: datetime | None = None) -> int:
     except Exception:  # noqa: BLE001 — social publishing must not kill the loop
         logger.exception("due social posts publish failed")
 
+    # Paper positions: auto-close on stop/target hit (emergency-stop orgs
+    # are skipped inside monitor_positions).
+    try:
+        from app.modules.trading import monitor_positions
+
+        result = await monitor_positions()
+        if result.get("closed"):
+            logger.info("trading monitor: %s position(s) auto-closed",
+                        result["closed"])
+    except Exception:  # noqa: BLE001 — trading must not kill the loop
+        logger.exception("trading position monitor failed")
+
     return started
 
 

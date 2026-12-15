@@ -8,16 +8,19 @@ from app.api.v1 import (
     billing,
     crm,
     documents,
+    dropship,
     finance,
     health,
     hr,
     integrations,
     inventory,
+    notifications,
     orgs,
     outreach,
     security,
     social,
     tasks,
+    trading,
     video,
 )
 
@@ -39,3 +42,6 @@ api_router.include_router(security.router)
 api_router.include_router(video.router)
 api_router.include_router(social.router)
 api_router.include_router(outreach.router)
+api_router.include_router(trading.router)
+api_router.include_router(dropship.router)
+api_router.include_router(notifications.router)

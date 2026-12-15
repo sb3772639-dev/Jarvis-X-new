@@ -67,6 +67,12 @@ PERMISSIONS: dict[str, str] = {
     # security
     "security.view": "View audit logs & security center",
     "security.manage": "Security settings, emergency stop",
+    # trading (paper-first; live needs trading.manage + admin/owner)
+    "trading.view": "View trading dashboard, signals & journal",
+    "trading.manage": "Place paper orders, edit risk limits, backtests",
+    # dropshipping
+    "dropship.view": "View dropshipping research, products & orders",
+    "dropship.manage": "Add products, suppliers, manage orders",
     "report.view": "View analytics & reports",
     "report.manage": "Create shared reports",
 }
@@ -95,6 +101,8 @@ _MANAGER_PLUS = {
     "video.upload",
     "social.publish",
     "security.manage",
+    "trading.manage",
+    "dropship.manage",
     "member.invite",
     "member.edit",
     "report.manage",
@@ -117,6 +125,8 @@ _EMPLOYEE_PLUS = {
     "video.create",
     "social.create",
     "report.view",
+    "trading.view",
+    "dropship.view",
     "org.view",
     "member.view",
     "integration.view",
@@ -128,6 +138,8 @@ _VIEWER = {
     "crm.view",
     "doc.view",
     "report.view",
+    "trading.view",
+    "dropship.view",
     "org.view",
     "member.view",
     "inventory.view",

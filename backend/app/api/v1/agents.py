@@ -605,5 +605,14 @@ async def set_emergency_stop(
         actor_user_id=ctx.user_id, entity="emergency_stop",
         entity_id=ctx.org_id, detail={"reason": body.reason},
     )
+    from app.modules.notifications import notify
+
+    await notify(
+        db, organization_id=ctx.org_id, kind="security",
+        title=("🛑 EMERGENCY STOP activated" if body.active
+               else "✅ Emergency stop lifted"),
+        body=(body.reason or "") if body.active else
+        "Normal operations may resume after review.",
+        link="/dashboard/security")
     await db.commit()
     return {"active": stop.active}

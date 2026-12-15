@@ -16,6 +16,12 @@ from app.models.billing import (  # noqa: F401
 )
 from app.models.crm import Customer, Deal, Lead  # noqa: F401
 from app.models.documents import Document, MeetingNote  # noqa: F401
+from app.models.dropship import (  # noqa: F401
+    DropOrder,
+    DropProduct,
+    DropResearchQuery,
+    DropSupplier,
+)
 from app.models.email import OutboxMessage  # noqa: F401
 from app.models.finance import Invoice, Quotation  # noqa: F401
 from app.models.hr import Attendance, Candidate, Employee, LeaveRequest  # noqa: F401
@@ -26,6 +32,7 @@ from app.models.identity import (  # noqa: F401
     User,
     UserSession,
 )
+from app.models.notifications import Notification  # noqa: F401
 from app.models.integrations import (  # noqa: F401
     IntegrationConnection,
     McpTool,
@@ -34,6 +41,16 @@ from app.models.integrations import (  # noqa: F401
 )
 from app.models.inventory import Product, StockMovement  # noqa: F401
 from app.models.social import SocialPost  # noqa: F401
+from app.models.trading import (  # noqa: F401
+    MarketCandle,
+    TradingAccount,
+    TradingJournal,
+    TradingOrder,
+    TradingPosition,
+    TradingRiskLimit,
+    TradingSignal,
+    TradingStrategy,
+)
 from app.models.video import VideoJob  # noqa: F401
 from app.models.work import (  # noqa: F401
     Approval,
@@ -55,4 +72,8 @@ __all__ = [
     "Plan", "Subscription", "UsageRecord", "License", "SupportTicket", "TicketReply",
     "IntegrationConnection", "WebhookEndpoint", "McpTool", "McpServer",
     "VideoJob", "SocialPost",
+    "TradingAccount", "TradingRiskLimit", "TradingStrategy", "TradingSignal",
+    "TradingOrder", "TradingPosition", "TradingJournal", "MarketCandle",
+    "DropProduct", "DropSupplier", "DropOrder", "DropResearchQuery",
+    "Notification",
 ]
