@@ -1,9 +1,11 @@
 "use client";
 
-/** AI Chat — talks to /ai/chat with streaming-like UX, guard feedback, memory. */
+/** AI Chat — real token-by-token streaming (SSE) from /ai/chat/stream,
+ * guard feedback, memory. Deltas live render hote hain; agar stream toot
+ * jaye to backend khud non-streamed reply bhejta hai (done.note me flag). */
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, EmptyState, SectionTitle, Textarea } from "@/components/ui";
-import { api } from "@/lib/api";
+import { API_BASE, tokens } from "@/lib/api";
 import {
   SPEECH_LANGS,
   speak,
@@ -19,6 +21,7 @@ type Msg = {
   guard?: { risk_blocked: boolean; findings: string[]; risk_score: number };
   offline_fallback?: boolean;
   status?: string;
+  stream_note?: string; // e.g. "stream failed — reply delivered non-streamed"
 };
 
 const SUGGESTIONS = [
@@ -59,38 +62,131 @@ export default function ChatPage() {
     if (!content || busy) return;
     stopSpeaking(); // don't talk over a new question
     setError("");
-    setMessages((m) => [...m, { role: "user", content }]);
+    setMessages((m) => [
+      ...m,
+      { role: "user", content },
+      { role: "assistant", content: "" }, // placeholder — live-filled below
+    ]);
     setInput("");
     setBusy(true);
+
+    // Live patch of the placeholder while deltas stream in.
+    const patchLast = (patch: Partial<Msg>) =>
+      setMessages((m) => {
+        const copy = [...m];
+        const last = copy[copy.length - 1];
+        if (last && last.role === "assistant") {
+          copy[copy.length - 1] = { ...last, ...patch };
+        }
+        return copy;
+      });
+
     try {
-      const data = await api<{
-        reply: string;
-        conversation_id: string;
-        language: string;
-        offline_fallback: boolean;
-        status: string;
-        guard: { risk_blocked: boolean; findings: string[]; risk_score: number };
-      }>("/ai/chat", {
+      const res = await fetch(`${API_BASE}/ai/chat/stream`, {
         method: "POST",
-        json: {
+        headers: {
+          "Content-Type": "application/json",
+          ...(tokens.access
+            ? { Authorization: `Bearer ${tokens.access}` }
+            : {}),
+        },
+        body: JSON.stringify({
           message: content,
           conversation_id: conversationId,
-        },
+        }),
       });
-      setConversationId(data.conversation_id);
-      setMessages((m) => [
-        ...m,
-        {
-          role: "assistant",
-          content: data.reply,
-          language: data.language,
-          guard: data.guard,
-          offline_fallback: data.offline_fallback,
-          status: data.status,
-        },
-      ]);
+      if (!res.ok || !res.body) {
+        let detail = `Chat failed (HTTP ${res.status})`;
+        try {
+          const body = (await res.json()) as { detail?: unknown };
+          if (body.detail) detail = String(body.detail);
+        } catch {
+          /* non-JSON error body — keep the HTTP message */
+        }
+        throw new Error(detail);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let reply = "";
+      let meta: {
+        conversation_id?: string;
+        provider?: string;
+        language?: string;
+        note?: string | null;
+      } | null = null;
+      let blocked: { detail: string; findings: string[] } | null = null;
+
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const frames = buf.split("\n\n");
+        buf = frames.pop() ?? ""; // incomplete frame waits for more bytes
+        for (const frame of frames) {
+          const line = frame.split("\n").find((l) => l.startsWith("data: "));
+          if (!line) continue;
+          let ev: {
+            type: string;
+            text?: string;
+            detail?: string;
+            findings?: string[];
+            conversation_id?: string;
+            provider?: string;
+            language?: string;
+            note?: string | null;
+          };
+          try {
+            ev = JSON.parse(line.slice(6)) as typeof ev;
+          } catch {
+            continue; // malformed frame — skip, next one may be fine
+          }
+          if (ev.type === "delta") {
+            reply += ev.text ?? "";
+            patchLast({ content: reply });
+          } else if (ev.type === "blocked") {
+            blocked = {
+              detail: ev.detail ?? "Input blocked",
+              findings: ev.findings ?? [],
+            };
+          } else if (ev.type === "done") {
+            meta = ev;
+          } else if (ev.type === "error") {
+            throw new Error(ev.detail ?? "Stream error");
+          }
+        }
+      }
+
+      if (blocked) {
+        patchLast({
+          content: blocked.detail,
+          guard: {
+            risk_blocked: true,
+            findings: blocked.findings,
+            risk_score: 1,
+          },
+        });
+      } else if (!reply && !meta) {
+        throw new Error("Server se koi reply nahi mila (empty stream)");
+      }
+
+      if (meta?.conversation_id) setConversationId(meta.conversation_id);
+      patchLast({
+        content: reply || blocked?.detail || "",
+        language: meta?.language,
+        offline_fallback: meta?.provider === "offline_fallback",
+        stream_note: meta?.note ?? undefined,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Chat failed");
+      // hata do: empty placeholder jo kabhi fill nahi hua (honest UI)
+      setMessages((m) =>
+        m.length && m[m.length - 1].role === "assistant" &&
+        !m[m.length - 1].content
+          ? m.slice(0, -1)
+          : m,
+      );
     } finally {
       setBusy(false);
     }
@@ -183,6 +279,14 @@ export default function ChatPage() {
                     {m.offline_fallback && (
                       <Badge status="not_configured" label="offline mode" />
                     )}
+                    {m.stream_note && (
+                      <span
+                        className="text-[11px] text-amber-200/90"
+                        title="Native stream fail hua; backend ne reply non-streamed bheja"
+                      >
+                        ⚠ {m.stream_note}
+                      </span>
+                    )}
                     {m.guard?.risk_blocked && (
                       <Badge status="rejected" label="injection blocked" />
                     )}
@@ -202,7 +306,7 @@ export default function ChatPage() {
             </div>
           ))}
 
-          {busy && (
+          {busy && !messages[messages.length - 1]?.content && (
             <div className="flex justify-start">
               <div className="jx-typing rounded-2xl bg-jx-panel-2 px-4 py-3 ring-1 ring-jx-line">
                 <span />

@@ -304,6 +304,20 @@ async def tick(now: datetime | None = None) -> int:
     except Exception:  # noqa: BLE001 — trading must not kill the loop
         logger.exception("trading position monitor failed")
 
+    # Proactive monitors (spec §14): website uptime probes + the daily
+    # summary notification. Passive/read-only — runs even during an
+    # emergency stop (documented decision in app.modules.monitors).
+    try:
+        from app.modules.monitors import (
+            check_due_monitors,
+            send_daily_summaries,
+        )
+
+        await check_due_monitors()
+        await send_daily_summaries()
+    except Exception:  # noqa: BLE001 — monitors must not kill the loop
+        logger.exception("proactive monitors tick failed")
+
     return started
 
 

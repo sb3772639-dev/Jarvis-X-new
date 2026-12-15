@@ -8,6 +8,7 @@ be a real model.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -57,6 +58,21 @@ class BaseProvider:
 
     async def list_models(self) -> list[str]:
         return []
+
+    async def stream(
+        self,
+        messages: list[dict[str, str]],
+        **kwargs: Any,
+    ):
+        """Yield reply text incrementally (spec §3 streaming).
+
+        Default = no native streaming: run complete() and yield the whole
+        text once. Providers that CAN stream override this — callers see
+        the same interface either way.
+        """
+        result = await self.complete(messages, **kwargs)
+        if result.text:
+            yield result.text
 
 
 class OllamaProvider(BaseProvider):
@@ -179,6 +195,52 @@ class OllamaProvider(BaseProvider):
             },
         )
 
+    async def stream(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        temperature: float = 0.4,
+        max_tokens: int = 2048,
+        timeout: float | None = None,
+        **_: Any,
+    ):
+        """Native Ollama streaming — ndjson chunks as they are generated."""
+        chosen = await self.resolve_model(model)
+        payload: dict[str, Any] = {
+            "model": chosen,
+            "messages": messages,
+            "stream": True,
+            "keep_alive": "30m",
+            "options": {
+                "temperature": temperature,
+                "num_predict": max_tokens,
+                "num_ctx": 4096,
+                "repeat_penalty": 1.15,
+                "repeat_last_n": 64,
+                "top_p": 0.9,
+                "top_k": 40,
+            },
+        }
+        budget = float(timeout) if timeout else PROVIDER_TIMEOUT
+        async with httpx.AsyncClient(timeout=budget) as client:
+            async with client.stream(
+                "POST", f"{self.base_url}/api/chat", json=payload,
+            ) as r:
+                r.raise_for_status()
+                async for line in r.aiter_lines():
+                    if not line:
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except ValueError:
+                        continue
+                    delta = (chunk.get("message") or {}).get("content")
+                    if delta:
+                        yield delta
+                    if chunk.get("done"):
+                        break
+
 
 class OpenAICompatProvider(BaseProvider):
     """Works with OpenAI, OpenRouter, Groq, Together, LM Studio, vLLM, etc."""
@@ -236,6 +298,54 @@ class OpenAICompatProvider(BaseProvider):
             tokens_out=usage.get("completion_tokens", 0),
             meta={"tool_calls": choice.get("message", {}).get("tool_calls", [])},
         )
+
+    async def stream(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        temperature: float = 0.4,
+        max_tokens: int = 2048,
+        timeout: float | None = None,
+        **_: Any,
+    ):
+        """Native SSE streaming (OpenAI-compatible `stream: true`).
+
+        GeminiProvider inherits this — Google's OpenAI-compatible
+        endpoint serves the same `data: {...}` chunk format.
+        """
+        if not self.api_key:
+            raise RuntimeError(
+                "Cloud provider not configured (API key empty).")
+        payload: dict[str, Any] = {
+            "model": model or self.default_model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        budget = float(timeout) if timeout else PROVIDER_TIMEOUT
+        async with httpx.AsyncClient(timeout=budget) as client:
+            async with client.stream(
+                "POST", f"{self.base_url}/chat/completions",
+                json=payload, headers=headers,
+            ) as r:
+                r.raise_for_status()
+                async for line in r.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        continue
+                    choices = chunk.get("choices") or [{}]
+                    delta = (choices[0].get("delta") or {}).get("content")
+                    if delta:
+                        yield delta
 
 
 class GeminiProvider(OpenAICompatProvider):
@@ -357,6 +467,17 @@ class OfflineFallbackProvider(BaseProvider):
             text=text, provider=self.name, model=None, fallback=True,
             error="no_model_server",
         )
+
+    async def stream(
+        self,
+        messages: list[dict[str, str]],
+        **kwargs: Any,
+    ):
+        """Offline reply delivered word-by-word (honest: not a model)."""
+        result = await self.complete(messages, **kwargs)
+        for word in result.text.split(" "):
+            yield word + " "
+            await asyncio.sleep(0.01)
 
 
 # ------------------------------------------------------------------ factory

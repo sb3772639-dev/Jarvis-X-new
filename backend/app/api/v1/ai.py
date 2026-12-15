@@ -1,21 +1,25 @@
 """AI API — chat, conversations, memory, provider status."""
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.core.audit import record_audit
+from app.core.database import SessionLocal
 from app.core.deps import CurrentUser, DbSession, require_permission
 from app.core.errors import NotFound, ValidationFailed
 from app.modules.agents.orchestrator import SPECIALISTS, route_agent, run_agent
 from app.modules.ai.language import detect_language
-from app.modules.ai.providers import get_provider
+from app.modules.ai.providers import complete_with_fallback, get_provider
+from app.modules.security.injection_guard import scan as guard_scan
 from app.models.ai import Conversation, MemoryEntry, Message
 
 logger = logging.getLogger(__name__)
@@ -97,6 +101,151 @@ async def chat(body: ChatIn, ctx: ChatDep, db: DbSession) -> dict:
         "approvals": run.approvals,
         "status": run.status,
     }
+
+
+# ------------------------------------------------------- streaming chat (§3)
+def _sse(payload: dict) -> str:
+    """One SSE frame — `data: {json}\\n\\n` (spec §3 streaming format)."""
+    return f"data: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+
+
+@router.post("/chat/stream")
+async def chat_stream(body: ChatIn, ctx: ChatDep, db: DbSession):
+    """Token-by-token chat over Server-Sent Events.
+
+    Same guard + conversation persistence as POST /chat; the model call
+    streams `delta` frames. Contract (spec §20): the reply ALWAYS comes
+    back — if the native stream fails, complete_with_fallback() delivers
+    the same answer non-streamed (flagged honestly in `done.note`), and
+    provider failure falls to the offline fallback rather than silence.
+    """
+    verdict = guard_scan(body.message)
+
+    # Conversation + user message persisted BEFORE streaming starts, so
+    # history survives even if the client disconnects mid-reply.
+    conv: Conversation | None = None
+    if body.conversation_id:
+        conv = await db.scalar(
+            select(Conversation).where(
+                Conversation.id == body.conversation_id,
+                Conversation.organization_id == ctx.org_id,
+                Conversation.user_id == ctx.user_id,
+            )
+        )
+        if not conv:
+            raise NotFound("Conversation")
+    else:
+        conv = Conversation(
+            id=str(uuid.uuid4()),
+            organization_id=ctx.org_id,
+            user_id=ctx.user_id,
+            title=body.message[:80],
+            agent="jarvis",
+            locale=ctx.user.locale,
+            created_at=datetime.now(timezone.utc),
+        )
+        db.add(conv)
+        await db.flush()
+
+    db.add(Message(
+        id=str(uuid.uuid4()), organization_id=ctx.org_id,
+        conversation_id=conv.id, role="user", content=body.message,
+        created_at=datetime.now(timezone.utc),
+    ))
+    await db.commit()
+
+    # Context window: last 12 messages of this conversation (user msg
+    # already committed, so it is included as the final turn).
+    history = list((await db.scalars(
+        select(Message).where(
+            Message.conversation_id == conv.id,
+            Message.organization_id == ctx.org_id,
+        ).order_by(Message.created_at.desc()).limit(12)
+    )).all())
+    messages: list[dict[str, str]] = [{
+        "role": "system",
+        "content": (
+            "You are JARVIS X, a concise AI desktop assistant. Answer in "
+            "the language of the user's question (English / Urdu / Roman "
+            "Urdu). Never invent data you do not have."
+        ),
+    }]
+    for m in reversed(history):
+        messages.append({"role": m.role, "content": m.content})
+
+    provider = get_provider(body.provider)
+
+    async def gen():
+        parts: list[str] = []
+        provider_used = provider.name
+        note: str | None = None
+        # Own session: FastAPI tears the request's db dependency down
+        # before the response body streams out.
+        async with SessionLocal() as out_db:
+            if verdict.blocked:
+                text = (
+                    "⛔ Yeh input blocked kiya gaya (prompt-injection "
+                    "pattern detect hua). Dobbara likhein bina hidden "
+                    "instructions ke."
+                )
+                parts.append(text)
+                yield _sse({"type": "blocked", "detail": text,
+                            "findings": list(verdict.findings)})
+            else:
+                try:
+                    async for delta in provider.stream(messages):
+                        parts.append(delta)
+                        yield _sse({"type": "delta", "text": delta})
+                except Exception as exc:  # noqa: BLE001 — reply must arrive
+                    logger.warning(
+                        "stream failed on %s (%s) — non-streamed fallback",
+                        provider.name, exc,
+                    )
+                    try:
+                        fb = await complete_with_fallback(
+                            messages, provider=body.provider)
+                        if fb.text:
+                            parts.append(fb.text)
+                            yield _sse({"type": "delta", "text": fb.text})
+                        provider_used = fb.provider
+                        note = (f"stream failed ({type(exc).__name__}) — "
+                                "reply delivered non-streamed")
+                    except Exception as exc2:  # noqa: BLE001 — last resort
+                        logger.exception("fallback chain failed too")
+                        yield _sse({"type": "error", "detail":
+                                    f"{type(exc2).__name__}: {exc2}"[:400]})
+
+            reply = "".join(parts).strip()
+            if reply:
+                out_db.add(Message(
+                    id=str(uuid.uuid4()), organization_id=ctx.org_id,
+                    conversation_id=conv.id, role="assistant",
+                    content=reply, agent="jarvis",
+                    created_at=datetime.now(timezone.utc),
+                ))
+                row = await out_db.get(Conversation, conv.id)
+                if row:
+                    row.updated_at = datetime.now(timezone.utc)
+                await out_db.commit()
+
+            yield _sse({
+                "type": "done",
+                "conversation_id": conv.id,
+                "provider": provider_used,
+                "language": detect_language(body.message),
+                "guard_blocked": bool(verdict.blocked),
+                "note": note,
+            })
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/providers")

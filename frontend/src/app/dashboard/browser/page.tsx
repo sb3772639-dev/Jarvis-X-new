@@ -1,9 +1,8 @@
 "use client";
 
-/** Browser Automation — honest capability status + approved desktop jobs.
- * Web-driver automation (Playwright) is BLOCKED until installed; the
- * approved desktop-control path (open URL / type / screenshot) already
- * exists behind computer.use + human approval. */
+/** Browser Automation — live Playwright ops (read-only) + approved desktop
+ * control. Status comes from the backend: jabra installed ho tabhi buttons
+ * chalte hain, warna honest BLOCKED with exact install steps. */
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -29,6 +28,31 @@ type Approval = {
   created_at: string | null;
 };
 
+type BrowserStatus = {
+  provider: string;
+  configured: boolean;
+  status: string;
+  mode: string;
+  hint: string | null;
+};
+
+type BrowserResult = {
+  status: string; // ok | invalid_url | not_configured | emergency_stop | failed
+  url?: string;
+  final_url?: string;
+  title?: string;
+  http_status?: number;
+  text?: string;
+  truncated?: boolean;
+  png_base64?: string;
+  bytes?: number;
+  error?: string;
+  hint?: string;
+  message?: string;
+};
+
+type OpKind = "open" | "extract" | "screenshot";
+
 export default function BrowserPage() {
   const { can } = useAuth();
   const canDecide = can("approval.decide");
@@ -38,7 +62,19 @@ export default function BrowserPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  const [bStatus, setBStatus] = useState<BrowserStatus | null>(null);
+  const [url, setUrl] = useState("https://example.com");
+  const [running, setRunning] = useState<OpKind | null>(null);
+  const [result, setResult] = useState<BrowserResult | null>(null);
+  const [opError, setOpError] = useState("");
+
   const load = useCallback(async () => {
+    try {
+      const st = await api<BrowserStatus>("/browser/status");
+      setBStatus(st);
+    } catch {
+      setBStatus(null); // status fail = honest "unknown", koi pretend nahi
+    }
     if (!canDecide) {
       setLoading(false);
       return;
@@ -59,6 +95,23 @@ export default function BrowserPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  async function runOp(kind: OpKind) {
+    setRunning(kind);
+    setOpError("");
+    setResult(null);
+    try {
+      const res = await api<BrowserResult>(`/browser/${kind}`, {
+        method: "POST",
+        json: { url },
+      });
+      setResult(res);
+    } catch (e) {
+      setOpError(e instanceof ApiError ? e.detail : "Browser op fail hua");
+    } finally {
+      setRunning(null);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -99,24 +152,128 @@ export default function BrowserPage() {
 
         <Card>
           <div className="mb-2 flex items-center justify-between">
-            <h3 className="font-bold">Web driver automation (Playwright)</h3>
-            <Badge status="not_configured" label="BLOCKED" />
+            <h3 className="font-bold">Web automation (Playwright)</h3>
+            <Badge
+              status={
+                bStatus === null
+                  ? "info"
+                  : bStatus.configured
+                    ? "ok"
+                    : "not_configured"
+              }
+              label={
+                bStatus === null
+                  ? "checking…"
+                  : bStatus.configured
+                    ? "Ready"
+                    : "BLOCKED"
+              }
+            />
           </div>
-          <p className="text-sm text-jx-muted">
-            Direct website crawling/form-filling ke liye Playwright
-            install hona zaroori hai — abhi nahi hai, isliye ye feature
-            honestly BLOCKED hai (koi kaam dikhawa me nahi chalta).
-          </p>
-          <div className="mt-3 rounded-lg border border-white/10 bg-black/30 p-3 font-mono text-xs text-jx-muted">
-            <div># backend/.venv me:</div>
-            <div>pip install playwright</div>
-            <div>playwright install chromium</div>
-            <div># phir backend restart</div>
-          </div>
-          <p className="mt-2 text-xs text-jx-muted">
-            Install kar denge to yahan live browser jobs dikhne lagenge —
-            tab tak yahan koi pretend nahi karega.
-          </p>
+
+          {bStatus === null ? (
+            <Spinner label="Capability check ho raha hai" />
+          ) : !bStatus.configured ? (
+            <>
+              <p className="text-sm text-jx-muted">
+                Read-only website research (open / extract / screenshot) ke
+                liye Playwright install hona zaroori hai — abhi nahi hai,
+                isliye ye feature honestly BLOCKED hai.
+              </p>
+              <div className="mt-3 rounded-lg border border-white/10 bg-black/30 p-3 font-mono text-xs text-jx-muted">
+                {(bStatus.hint ?? "").split(" && ").map((line) => (
+                  <div key={line}>{line}</div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-jx-muted">
+                {bStatus.mode} — headless Chromium, koi login/form-fill
+                nahi. Emergency stop ON ho to op block ho jata hai.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <input
+                  type="url"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://example.com"
+                  className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-cyan-500/60"
+                  aria-label="URL"
+                />
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button
+                  variant="ghost"
+                  disabled={running !== null || !canComputer}
+                  onClick={() => void runOp("extract")}
+                >
+                  {running === "extract" ? "Extracting…" : "📄 Extract text"}
+                </Button>
+                <Button
+                  variant="ghost"
+                  disabled={running !== null || !canComputer}
+                  onClick={() => void runOp("screenshot")}
+                >
+                  {running === "screenshot" ? "Shooting…" : "📷 Screenshot"}
+                </Button>
+                <Button
+                  variant="ghost"
+                  disabled={running !== null || !canComputer}
+                  onClick={() => void runOp("open")}
+                >
+                  {running === "open" ? "Opening…" : "🔗 Open (title only)"}
+                </Button>
+              </div>
+              {!canComputer ? (
+                <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-200">
+                  computer.use permission chahiye (manager+ role).
+                </p>
+              ) : null}
+              {opError ? <ErrorNote message={opError} /> : null}
+              {result ? (
+                <div className="mt-3 rounded-lg border border-white/10 bg-black/30 p-3 text-sm">
+                  {result.status === "ok" ? (
+                    <>
+                      <div className="mb-1 flex flex-wrap items-center gap-2">
+                        <Badge status="ok" label="ok" />
+                        <span className="text-xs text-jx-muted">
+                          HTTP {result.http_status} · {result.final_url}
+                        </span>
+                      </div>
+                      <div className="font-semibold text-white">
+                        {result.title}
+                      </div>
+                      {result.text !== undefined ? (
+                        <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-black/40 p-2 text-xs text-jx-muted">
+                          {result.text.slice(0, 4000)}
+                          {result.truncated ? "\n… (truncated)" : ""}
+                        </pre>
+                      ) : null}
+                      {result.png_base64 ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={`data:image/png;base64,${result.png_base64}`}
+                          alt="Page screenshot"
+                          className="mt-2 max-h-64 rounded border border-white/10"
+                        />
+                      ) : null}
+                    </>
+                  ) : (
+                    <div className="flex items-start gap-2">
+                      <Badge status="error" label={result.status} />
+                      <span className="text-xs text-jx-muted">
+                        {result.message ??
+                          result.hint ??
+                          result.error ??
+                          "koi detail nahi"}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </>
+          )}
         </Card>
       </div>
 

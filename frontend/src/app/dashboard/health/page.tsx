@@ -12,6 +12,7 @@ import {
 } from "@/components/ui";
 import { ApiError, api } from "@/lib/api";
 import { fmtDateTime } from "@/lib/format";
+import { useLiveStatus } from "@/lib/useLiveStatus";
 
 type Health = {
   status: string;
@@ -42,6 +43,10 @@ export default function HealthPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [checkedAt, setCheckedAt] = useState<string | null>(null);
+
+  // Spec §17 — WebSocket live channel: connected dikhta hai + har push
+  // notification yahan "last event" ke tor par nazar aata hai.
+  const live = useLiveStatus();
 
   const load = useCallback(async () => {
     try {
@@ -84,6 +89,10 @@ export default function HealthPage() {
           subtitle="15s auto-refresh — backend, database, Ollama aur hardware ki asli halat."
         />
         <div className="flex items-center gap-3">
+          <Badge
+            status={live.connected ? "ok" : "info"}
+            label={live.connected ? "● LIVE" : "○ polling"}
+          />
           {checkedAt ? (
             <span className="text-xs text-jx-muted">
               checked {fmtDateTime(checkedAt)}

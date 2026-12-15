@@ -114,6 +114,169 @@ def _ensure_file_logging() -> None:
 _ensure_file_logging()
 
 
+# ------------------------------------------------- live controls (spec §4/§19)
+# Tray + global hotkeys make the listener controllable WITHOUT the AI:
+#   Ctrl+Alt+M          mute / unmute the mic
+#   Ctrl+Alt+T          push-to-talk (next command needs no wake word)
+#   Ctrl+Alt+Shift+E    emergency stop (ACTIVATE only — unlock = dashboard)
+# Everything degrades honestly: missing lib -> logged once, loop keeps running.
+_CTRL = {"muted": False, "ptt": False, "quit": False}
+HISTORY_PATH = CONFIG_DIR / "voice_history.jsonl"
+_TRAY_REF: dict = {}
+
+
+def toggle_mute() -> None:
+    _CTRL["muted"] = not _CTRL["muted"]
+    state = "MUTED" if _CTRL["muted"] else "live"
+    logger.info("mic %s (hotkey/tray)", state)
+    print(f"[mic {state}]")
+
+
+def request_ptt() -> None:
+    if _CTRL["muted"]:
+        logger.info("push-to-talk ignored — mic is muted")
+        return
+    _CTRL["ptt"] = True
+    logger.info("push-to-talk armed — next cycle records without wake word")
+
+
+def quit_listener() -> None:
+    _CTRL["quit"] = True
+    logger.info("quit requested (tray)")
+    icon = _TRAY_REF.get("icon")
+    if icon is not None:
+        try:
+            icon.stop()
+        except Exception:  # noqa: BLE001 — icon thread already gone
+            pass
+
+
+def post_emergency_stop(server: str, token: str,
+                        reason: str = "desktop hotkey") -> str:
+    """Activate emergency stop on the server — returns an HONEST result.
+
+    Never claims success: a failed call returns the failure text so the
+    user hears/sees exactly what happened (spec §19/§20).
+    """
+    url = f"{server.rstrip('/')}/api/v1/agents/emergency-stop/agent"
+    payload = json.dumps({"reason": reason}).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=payload, method="POST",
+        headers={"Content-Type": "application/json",
+                 "X-Agent-Token": token},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+        return f"EMERGENCY STOP ACTIVE — {body.get('note', 'locked')}"
+    except Exception as exc:  # noqa: BLE001 — hotkey must never crash loop
+        logger.error("emergency stop failed: %s", exc)
+        return f"Emergency stop FAILED: {exc}"
+
+
+def record_command_history(text: str, reply: str = "") -> None:
+    """Append heard command to voice_history.jsonl (spec §4 history)."""
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        row = {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "command": text[:500],
+            "reply": (reply or "")[:500],
+        }
+        with HISTORY_PATH.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 — history must never break listening
+        pass
+
+
+def show_history(limit: int = 20) -> int:
+    if not HISTORY_PATH.exists():
+        print("No voice commands yet.")
+        return 0
+    lines = HISTORY_PATH.read_text(encoding="utf-8").splitlines()[-limit:]
+    for line in lines:
+        try:
+            row = json.loads(line)
+            print(f"{row.get('ts', '?')}  > {row.get('command', '')}")
+        except Exception:  # noqa: BLE001 — skip corrupt lines
+            continue
+    return 0
+
+
+def install_hotkeys(server: str, token: str) -> bool:
+    """Global hotkeys via `keyboard`. Missing lib -> honest False."""
+    try:
+        import keyboard
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("hotkeys unavailable (%s)", exc)
+        return False
+    try:
+        keyboard.add_hotkey("ctrl+alt+m", toggle_mute)
+        keyboard.add_hotkey("ctrl+alt+t", request_ptt)
+
+        def _estop() -> None:
+            result = post_emergency_stop(server, token, "keyboard hotkey")
+            logger.info("%s", result)
+            print(result)
+
+        keyboard.add_hotkey("ctrl+alt+shift+e", _estop)
+        logger.info("hotkeys armed: Ctrl+Alt+M mute · Ctrl+Alt+T talk · "
+                    "Ctrl+Alt+Shift+E emergency stop")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("hotkey registration failed (%s)", exc)
+        return False
+
+
+def start_tray(server: str, token: str) -> bool:
+    """System-tray icon (pystray): mute / PTT / e-stop / dashboard / quit."""
+    try:
+        import threading
+        import webbrowser
+
+        import pystray
+        from PIL import Image, ImageDraw
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("tray unavailable (%s)", exc)
+        return False
+    try:
+        img = Image.new("RGB", (64, 64), (17, 24, 39))
+        d = ImageDraw.Draw(img)
+        d.ellipse((4, 4, 60, 60), fill=(34, 211, 238))
+        d.ellipse((17, 17, 47, 47), fill=(17, 24, 39))
+        d.rectangle((29, 23, 35, 41), fill=(34, 211, 238))
+
+        def _estop(icon, item) -> None:  # noqa: ANN001 — pystray signature
+            logger.info("%s", post_emergency_stop(server, token, "tray menu"))
+
+        def _mute_title() -> str:
+            return "Unmute mic" if _CTRL["muted"] else "Mute mic"
+
+        def _dashboard(icon, item) -> None:  # noqa: ANN001
+            webbrowser.open("http://localhost:3000/dashboard")
+
+        def _quit(icon, item) -> None:  # noqa: ANN001
+            quit_listener()
+
+        menu = pystray.Menu(
+            pystray.MenuItem(_mute_title,
+                             lambda icon, item: toggle_mute()),
+            pystray.MenuItem("Push to talk now (Ctrl+Alt+T)",
+                             lambda icon, item: request_ptt()),
+            pystray.MenuItem("Emergency stop (Ctrl+Alt+Shift+E)", _estop),
+            pystray.MenuItem("Open dashboard", _dashboard),
+            pystray.MenuItem("Quit", _quit),
+        )
+        icon = pystray.Icon("jarvis_x", img, "JARVIS X", menu)
+        _TRAY_REF["icon"] = icon
+        threading.Thread(target=icon.run, daemon=True).start()
+        logger.info("tray icon started")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("tray start failed (%s)", exc)
+        return False
+
+
 # ------------------------------------------------------------------ config
 def load_config() -> dict:
     """Read the pairing written by agent.py (no import coupling)."""
@@ -733,7 +896,8 @@ def release_lock(name: str) -> None:
 def run_voice_loop(server: str, token: str, language: str = "en-US",
                    threshold: float = 0.25, patience: int = 2,
                    max_seconds: float = 8.0, once: bool = False,
-                   use_tts: bool = True) -> int:
+                   use_tts: bool = True, with_tray: bool = True,
+                   with_hotkeys: bool = True) -> int:
     model = load_wake_model()
     for attempt in range(10):                 # mic may be busy at boot
         try:
@@ -748,6 +912,12 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
         return 3
     logger.info("listening for '%s' (threshold %.2f, mic %s Hz, lang %s)",
                 WAKE_WORD, threshold, rate, language)
+    # Tray + hotkeys AFTER the mic is up (both degrade to a log line if a
+    # library is missing — the listener itself never dies because of them).
+    if with_hotkeys:
+        install_hotkeys(server, token)
+    if with_tray:
+        start_tray(server, token)
     if use_tts:
         speak("Jarvis is listening.")
         # The greeting contains the wake word â€” its speaker echo would
@@ -760,8 +930,27 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
     try:
         while True:
             try:
-                detected, noise, pre_pcm, pre_text, pre_lang = wait_for_wake(
-                    stream, model, rate, threshold, patience, language)
+                if _CTRL["quit"]:
+                    logger.info("quit requested — listener stopping")
+                    break
+                if _CTRL["muted"]:
+                    _drain(stream, 0.4)
+                    time.sleep(0.2)
+                    continue
+                if _CTRL["ptt"]:
+                    _CTRL["ptt"] = False
+                    detected, noise, pre_pcm, pre_text, pre_lang = (
+                        True, 30.0, b"", None, language)
+                    logger.info("push-to-talk — recording without wake word")
+                else:
+                    detected, noise, pre_pcm, pre_text, pre_lang = wait_for_wake(
+                        stream, model, rate, threshold, patience, language)
+                    if _CTRL["quit"]:
+                        break
+                    if _CTRL["muted"]:
+                        # muted while waiting — swallow this wake silently
+                        logger.info("wake swallowed (mic muted)")
+                        continue
                 if not detected:
                     break
                 logger.info("wake word detected")
@@ -813,6 +1002,7 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                 fast = local_command(text, used_lang)
                 if fast is not None:
                     logger.info("local reply: %s", fast)
+                    record_command_history(text, fast)
                     if use_tts:
                         speak(fast)
                         _drain(stream, 3.0)   # apni awaz dobara wake na kare
@@ -833,6 +1023,7 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                 reply = run_command_on_server(
                     server, token, text, locale=_locale_for(used_lang))
                 logger.info("reply: %s", reply)
+                record_command_history(text, reply)
                 if use_tts:
                     speak(reply)
                     # Our own voice through the speakers re-triggers the
@@ -978,11 +1169,20 @@ def main(argv: list[str] | None = None) -> int:
                         help="skip the mic: run this typed command, speak the reply, exit")
     parser.add_argument("--no-speak", action="store_true",
                         help="print replies instead of speaking them")
+    parser.add_argument("--no-tray", action="store_true",
+                        help="skip the system-tray icon")
+    parser.add_argument("--no-hotkeys", action="store_true",
+                        help="skip global hotkeys (mute / push-to-talk / e-stop)")
+    parser.add_argument("--history", action="store_true",
+                        help="print recent voice commands and exit")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
 
     if args.self_test:
         return self_test()
+
+    if args.history:
+        return show_history()
 
     cfg = load_config()
     server = (args.server or cfg.get("server_url") or "").rstrip("/")
@@ -1015,6 +1215,8 @@ def main(argv: list[str] | None = None) -> int:
             max_seconds=args.max_seconds,
             once=args.once,
             use_tts=not args.no_speak,
+            with_tray=not args.no_tray,
+            with_hotkeys=not args.no_hotkeys,
         )
     except Exception:
         # A crash must land in voice.log â€” a silent black-box listener is

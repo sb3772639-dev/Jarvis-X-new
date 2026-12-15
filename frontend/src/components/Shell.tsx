@@ -44,6 +44,7 @@ const NAV: NavItem[] = [
   { href: "/dashboard/integrations", label: "Integrations", icon: "🔗", group: "Admin", perm: "integration.view" },
   { href: "/dashboard/billing", label: "Billing & Plans", icon: "💳", group: "Admin", perm: "billing.view" },
   { href: "/dashboard/settings", label: "Settings", icon: "⚒", group: "Admin" },
+  { href: "/dashboard/monitors", label: "Uptime Monitors", icon: "📡", group: "Admin" },
   { href: "/dashboard/health", label: "System Health", icon: "🩺", group: "Admin" },
 ];
 

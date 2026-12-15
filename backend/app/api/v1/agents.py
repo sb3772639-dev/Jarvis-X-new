@@ -630,3 +630,54 @@ async def set_emergency_stop(
         link="/dashboard/security")
     await db.commit()
     return {"active": stop.active}
+
+
+class AgentStopIn(BaseModel):
+    reason: str = Field(default="", max_length=500)
+
+
+@router.post("/emergency-stop/agent")
+async def agent_emergency_stop(
+    request: Request, body: AgentStopIn, db: DbSession
+) -> dict:
+    """Paired desktop/voice client (agent token) — ACTIVATE only.
+
+    Spec §19: emergency stop must not depend on the AI model and must be
+    reachable from a reliable keyboard shortcut. Deactivation deliberately
+    requires an authenticated human via POST /agents/emergency-stop —
+    the hotkey can lock the system but never unlock it.
+    """
+    from app.core.errors import Unauthorized
+
+    org_id, err = _desktop_org_from_request(request, db)
+    if not org_id:
+        raise Unauthorized(err or "invalid agent token")
+    stop = await db.get(EmergencyStop, org_id)
+    if not stop:
+        stop = EmergencyStop(organization_id=org_id, active=False)
+        db.add(stop)
+    stop.active = True
+    stop.activated_by = "desktop-agent"
+    stop.activated_at = datetime.now(timezone.utc)
+    stop.reason = (body.reason or "desktop hotkey / tray")[:500]
+    await record_audit(
+        db, organization_id=org_id,
+        action="security.emergency_stop.activate",
+        actor_user_id=None, actor_label="desktop-agent",
+        entity="emergency_stop", entity_id=org_id,
+        detail={"via": "agent_token", "reason": stop.reason},
+    )
+    from app.modules.notifications import notify
+
+    await notify(
+        db, organization_id=org_id, kind="security",
+        title="🛑 EMERGENCY STOP activated (desktop hotkey)",
+        body=stop.reason,
+        link="/dashboard/security")
+    await db.commit()
+    return {
+        "active": True,
+        "note": "Lock laga.uthane ke liye dashboard (Security) se "
+                "authenticated user approval dein — hotkey sirf lock "
+                "karta hai, unlock nahi.",
+    }

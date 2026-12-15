@@ -30,6 +30,14 @@ async def notify(db: AsyncSession, *, organization_id: str, title: str,
             body=body, link=link)
         db.add(row)
         await db.flush()
+        # Live push (spec §17): every notification ALSO goes over the
+        # org's WebSocket — fire-and-forget, never breaks the action.
+        from app.core.ws import ws_broadcast
+
+        await ws_broadcast(
+            organization_id, "notification",
+            id=row.id, title=row.title, kind=kind, link=link,
+        )
         return row
     except Exception:  # noqa: BLE001 — never break the main action
         logger.exception("notification insert failed")

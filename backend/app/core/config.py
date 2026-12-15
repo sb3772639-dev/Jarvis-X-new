@@ -121,6 +121,7 @@ class Settings(BaseSettings):
     # ----- Workflow scheduler (daily / interval auto-runs) -----
     scheduler_enabled: bool = True
     scheduler_interval_sec: int = 60      # how often due workflows are checked
+    daily_summary_hour: int = 9           # proactive daily summary (spec §14, local hour)
     scheduler_max_runs_per_tick: int = 10  # safety cap per tick
 
     # ----- Ops -----

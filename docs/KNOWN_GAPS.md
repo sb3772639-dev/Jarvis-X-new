@@ -349,22 +349,23 @@ notifications mark hoti hain (doosron ki nahi). Tests: 5 PASS.
 
 ---
 
-## 27. 🟡 Naye dashboard pages — browser automation BLOCKED (honest)
+## 27. 🟢 Naye dashboard pages — browser automation LIVE (read-only)
 
 **Kya hai:** Ab pages hain: **Memory** (inspect/correct/delete AI memory,
 per-user), **System Health** (15s auto-refresh live backend/db/Ollama
-probes + hardware info), **Browser Automation** (capability status +
-computer-control approvals), **Marketing & Analytics** (finance + social
-real aggregates), **Notifications** (#26). Nav + permissions wired;
-TypeScript 0 errors.
+probes + hardware info + WebSocket LIVE badge), **Browser Automation**
+ab **LIVE** — Playwright + headless Chromium install ho chuka hai:
+backend module (`app/modules/browser`) + API (`/browser/status|open|
+extract|screenshot`) + page par real buttons (extract text / screenshot /
+open). Read-only ops, emergency-stop honored, har op audit-logged.
+**Marketing & Analytics** (finance + social real aggregates),
+**Notifications** (#26), **Uptime Monitors** (#33). Nav + permissions
+wired; TypeScript 0 errors. Tests: `test_browser.py` 12 PASS (asli
+Chromium se example.com E2E extract).
 
 **Kya nahi hai:**
-- **Playwright installed nahi** → web-driver crawling/form-filling
-  honestly **BLOCKED** (page exact install command dikhata hai; koi
-  fake button nahi). Desktop-control path (approved PC actions) available
-  hai.
-- Browser page sirf approval history dikhata hai — live job polling
-  desktop agent karta hai (`desktop/agent.py`).
+- Form-filling, clicks, logins, multi-step crawling nahi — sirf
+  read-only research (jaan bujh ke, spec §15 ki had).
 - Analytics me Instagram/LinkedIn metrics scopes pending (#22).
 
 ---
@@ -403,12 +404,114 @@ offline. 429/503 par auto-retry `gemini-flash-lite-latest` par (verified:
 Health dashboard → AI Brain + Gemini row. Tests: `test_gemini.py` 12 PASS.
 
 **Known gaps (honest):**
-- Streaming nahi (single JSON response).
+- Streaming ab hai — `POST /ai/chat/stream` SSE (#31); `/ai/chat`
+  (full agent + tools) abhi bhi single JSON response.
 - Text + tool calls sirf — image/audio input nahi.
 - Free-tier quotas Google ke; 429 → retry → Ollama hop sambhalta hai.
 - Key chat me paste hui thi — user rotate kar sakta hai (aistudio.google.com).
 
 **Setup:** `docs/AI_PROVIDERS.md`.
+
+---
+
+## 30. 🟢 WebSocket live status — notifications real-time
+
+**Kya hai:** `POST`-free WS endpoint `/api/v1/ws?token=<access>` —
+browser header nahi bhej sakta isliye token query me; galat/missing
+token par honest close **4401**. Org-scoped hub (`app/core/ws.py`):
+har `notify()` ab socket par bhi push hota hai (`notification` event) +
+`hello`/`pong` keepalive. Frontend hook `useLiveStatus()` — auto-reconnect
+(1s → 15s capped backoff, login ke baad apne aap reconnect), System
+Health page par **● LIVE / ○ polling** badge. Tests: `test_ws.py` 9 PASS.
+
+**Known gaps (honest):**
+- Sirf notification events push hote hain; baqi pages abhi bhi 15s
+  polling par — har endpoint ke liye WS events abhi nahi.
+- Single-process hub: multi-worker deploy me har worker ka apna hub —
+  reverse-proxy ke through cross-worker broadcast abhi nahi.
+
+---
+
+## 31. 🟢 Streaming chat — token-by-token SSE (spec §3)
+
+**Kya hai:** `POST /ai/chat/stream` (Server-Sent Events): `delta`
+frames live aate hain, `done` me `conversation_id`/`provider`/`language`.
+Native streaming: Gemini + OpenAI-compat (SSE `data:` chunks), Ollama
+(ndjson), offline (word-wise). Guard-blocked input = `blocked` event
+aur model **bilkul nahi bila** (test verify). **Reply hamesha aati
+hai:** native stream fail ho to `complete_with_fallback` chain
+(gemini → ollama → offline) non-streamed reply bhejti hai — `done.note`
+me honestly flagged. Conversation persistence `/ai/chat` jaisi hi
+(user + assistant messages). Frontend chat page ab asli streaming
+(ReadableStream reader + live bubble + typing indicator sirf tab jab
+koi delta na aaya ho). Tests: `test_ai_stream.py` 9 PASS.
+
+**Known gaps (honest):**
+- Stream path **direct model text** hai — agent tools (create_task
+  waghera) sirf non-streaming `/ai/chat` (full `run_agent`) par chalte
+  hain; voice pipeline bhi wahi use karti hai.
+- SSE POST hai (GET EventSource nahi) — auth header ki wajah se.
+
+---
+
+## 32. 🟢 Voice controls — tray, mic mute, push-to-talk, e-stop hotkey
+
+**Kya hai:** `desktop/voice.py` me live controls:
+- **System tray icon** (pystray + Pillow): mute/unmute, push-to-talk,
+  emergency stop, dashboard open, quit.
+- **Global hotkeys:** `Ctrl+Alt+M` mic mute · `Ctrl+Alt+T`
+  push-to-talk (agle command ke liye wake word nahi chahiye) ·
+  `Ctrl+Alt+Shift+E` **emergency stop** — sirf ACTIVATE (server par
+  agent-token se); unlock sirf authenticated dashboard user (spec §19:
+  hotkey lock karta hai, unlock kabhi nahi).
+- **Command history** `voice_history.jsonl` + `voice.py --history`.
+- Missing library (`keyboard`/`pystray`) par honest degrade — ek log
+  line, listener khud nahi marta.
+
+Tests: `test_voice_controls.py` 7 PASS + `test_desktop.py` e-stop
+hotkey endpoint tests (activate-only + bad token 401).
+
+**Known gaps (honest):**
+- Push-to-talk ek recording cycle ke liye hai (hold-to-talk nahi).
+- Hotkey `keyboard` library Windows global hooks use karti hai; koi
+  admin-right zaroori nahi (normal case), lekin kuch AV software hooks
+  block kar sakti hai — phir log line me honestly dikhega.
+- Tray icon static hai (mic state ka visual indicator menu text me).
+
+---
+
+## 33. 🟢 Proactive monitors — website uptime + daily summary (spec §14)
+
+**Kya hai:** `app/modules/monitors` + scheduler tick (har
+`scheduler_interval_sec`):
+- **Uptime probe:** har N min asli HTTP GET — `up`/`down` + latency +
+  HTTP status; 5xx = down, connection error = down with the REAL error
+  (koi fake "up" nahi). **State change par hi notification** (🔴 DOWN /
+  🟢 RECOVERED) — outage spam nahi karta. History 7 din me prune.
+- **API** `/monitors` (list / create / delete / check-now / history) —
+  mutations = `workflow.manage`, sirf http/https URLs (file:// reject),
+  org-scoped, audit-logged.
+- **Dashboard page:** Admin → **Uptime Monitors** (add, check now,
+  history, honest status badges).
+- **Daily summary:** `daily_summary_hour` (default 9, local time) ke
+  baad har org ko EK notification: Due today · Overdue · Pending
+  approvals · New leads (24h) — sab DB counts, `Sites down` bhi.
+  `daily_summary_logs` composite PK = per din exactly once (restart ke
+  baad bhi duplicate nahi).
+
+Tests: `test_monitors.py` 10 PASS (probe honesty, state-change notify,
+interval respect, RBAC 403, bad scheme reject, summary exactly-once +
+before-hour no-op).
+
+**Known gaps (honest):**
+- **Emergency stop monitoring ko NAHI rokta** — probing/summary passive
+  observation (read-only) hain, system par action nahi (documented
+  decision; workflow/agent runs e-stop par rukte rehte hain).
+- Probe sirf plain GET — authenticated API check, SSL-certificate
+  expiry warna, public status page nahi.
+- Summary server-local timezone me; miss ho gaya din aage nahi judta
+  (missed = missed), aur email channel nahi (SMTP pending #5) — sirf
+  in-app + WebSocket.
 
 ---
 
@@ -442,9 +545,13 @@ Health dashboard → AI Brain + Gemini row. Tests: `test_gemini.py` 12 PASS.
 | 24 | Trading department | 🟡 Paper complete+tested (22 tests); live broker adapter pending keys/choice |
 | 25 | Dropshipping + Shopify | 🟡 Flow complete+tested (12); research demo-labeled; Shopify keys pending |
 | 26 | In-app notifications (bell) | 🟢 Built+tested (5); 3 event hooks; email/push channels pending SMTP/service |
-| 27 | Memory/Health/Browser/Analytics pages | 🟡 Built, TS clean; Playwright BLOCKED (honest), IG/LI scopes pending |
+| 27 | Memory/Health/Browser/Analytics pages | 🟢 Playwright LIVE (read-only open/extract/screenshot, 12 tests); IG/LI scopes pending |
 | 28 | WhatsApp messaging | 🟡 Flow+approval+1s honest replies tested (15); Meta Cloud API keys pending |
 | 29 | Gemini cloud AI | 🟢 LIVE — key set, ~2s chat+tools verified, chain gemini→ollama→offline (12 tests) |
+| 30 | WebSocket live status | 🟢 Org-scoped hub + notify() push + useLiveStatus hook + LIVE badge (9 tests); sirf notification events |
+| 31 | Streaming chat (SSE) | 🟢 Native stream (Gemini/Ollama/offline) + fallback-always-replies + live UI (9 tests); tools sirf non-stream par |
+| 32 | Voice controls (tray/mute/PTT/e-stop) | 🟢 Tray + 3 global hotkeys + history + activate-only e-stop (7+tests); hold-to-talk nahi |
+| 33 | Proactive monitors | 🟢 Uptime probes + change-notifications + daily summary exactly-once (10 tests); e-stop se nahi rukta (documented) |
 
 **Sab se zaroori 3 cheezein** (agar aage badhana ho):
 1. **Bada Ollama model** (`ollama pull qwen2.5:3b`) → AI jawab behtar ho jayega (#6).

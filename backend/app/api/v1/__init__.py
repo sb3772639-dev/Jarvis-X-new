@@ -6,6 +6,7 @@ from app.api.v1 import (
     ai,
     auth,
     billing,
+    browser,
     crm,
     documents,
     dropship,
@@ -14,6 +15,7 @@ from app.api.v1 import (
     hr,
     integrations,
     inventory,
+    monitors,
     notifications,
     orgs,
     outreach,
@@ -22,6 +24,7 @@ from app.api.v1 import (
     tasks,
     trading,
     video,
+    ws,
 )
 
 api_router = APIRouter()
@@ -42,6 +45,9 @@ api_router.include_router(security.router)
 api_router.include_router(video.router)
 api_router.include_router(social.router)
 api_router.include_router(outreach.router)
+api_router.include_router(browser.router)
+api_router.include_router(ws.router)
+api_router.include_router(monitors.router)
 api_router.include_router(trading.router)
 api_router.include_router(dropship.router)
 api_router.include_router(notifications.router)

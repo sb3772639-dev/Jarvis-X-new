@@ -206,3 +206,57 @@ async def test_new_computer_action_dispatches_through_approval(client, owner, mo
     # cleanup
     await client.post("/api/v1/agents/emergency-stop",
                       json={"active": False, "reason": "clear"}, headers=h)
+
+
+# ---------------------------------------------------------- e-stop hotkey
+async def test_agent_emergency_stop_hotkey_activate_only(client, owner,
+                                                         monkeypatch):
+    """Desktop/voice hotkey (agent token) can LOCK but never UNLOCK."""
+    await _enable_computer_use(monkeypatch)
+    h = owner["headers"]
+
+    r = await client.post("/api/v1/agents/desktop-token", headers=h)
+    assert r.status_code == 200, r.text
+    token = r.json()["token"]
+    r = await client.post("/api/v1/agents/desktop/pair",
+                          json={"machine_name": "HOTKEY-TEST"},
+                          headers={"X-Agent-Token": token})
+    assert r.status_code == 200, r.text
+
+    # hotkey activates the stop
+    r = await client.post("/api/v1/agents/emergency-stop/agent",
+                          json={"reason": "ctrl+alt+shift+e"},
+                          headers={"X-Agent-Token": token})
+    assert r.status_code == 200, r.text
+    assert r.json()["active"] is True
+
+    # status reflects it (human view)
+    r = await client.get("/api/v1/agents/emergency-stop", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["active"] is True
+    assert "ctrl+alt+shift+e" in (r.json()["reason"] or "")
+
+    # agent token CANNOT deactivate — extra "active: false" is ignored,
+    # the endpoint only ever activates (spec §19: unlock = human only).
+    r = await client.post("/api/v1/agents/emergency-stop/agent",
+                          json={"active": False},
+                          headers={"X-Agent-Token": token})
+    assert r.status_code == 200, r.text
+    assert r.json()["active"] is True
+
+    # authenticated owner deactivates through the normal endpoint
+    r = await client.post("/api/v1/agents/emergency-stop",
+                          json={"active": False, "reason": "test clear"},
+                          headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["active"] is False
+
+
+async def test_agent_emergency_stop_rejects_bad_token(client):
+    r = await client.post("/api/v1/agents/emergency-stop/agent",
+                          json={"reason": "x"},
+                          headers={"X-Agent-Token": "bogus-token"})
+    assert r.status_code == 401, r.text
+    r = await client.post("/api/v1/agents/emergency-stop/agent",
+                          json={"reason": "x"})
+    assert r.status_code == 401, r.text

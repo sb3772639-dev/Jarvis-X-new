@@ -33,6 +33,11 @@ from app.models.identity import (  # noqa: F401
     UserSession,
 )
 from app.models.notifications import Notification  # noqa: F401
+from app.models.monitors import (  # noqa: F401
+    DailySummaryLog,
+    SiteMonitor,
+    SiteMonitorCheck,
+)
 from app.models.integrations import (  # noqa: F401
     IntegrationConnection,
     McpTool,
@@ -76,4 +81,5 @@ __all__ = [
     "TradingOrder", "TradingPosition", "TradingJournal", "MarketCandle",
     "DropProduct", "DropSupplier", "DropOrder", "DropResearchQuery",
     "Notification",
+    "SiteMonitor", "SiteMonitorCheck", "DailySummaryLog",
 ]
