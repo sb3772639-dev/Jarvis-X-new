@@ -318,6 +318,19 @@ async def tick(now: datetime | None = None) -> int:
     except Exception:  # noqa: BLE001 — monitors must not kill the loop
         logger.exception("proactive monitors tick failed")
 
+    # Dropshipping automation (research refresh / Shopify sync / order
+    # digest). Per-org emergency-stop checks live inside the module.
+    try:
+        from app.modules.dropship.automation import run_dropship_tick
+
+        ds = await run_dropship_tick()
+        if ds.get("research_refreshed") or (ds.get("shopify") or {}).get(
+                "pulled") or (ds.get("shopify") or {}).get("pushed") \
+                or ds.get("digests"):
+            logger.info("dropship tick: %s", ds)
+    except Exception:  # noqa: BLE001 — dropship must not kill the loop
+        logger.exception("dropship automation tick failed")
+
     return started
 
 

@@ -234,3 +234,23 @@ async def test_scheduler_emergency_stop_blocks_run(client, owner, monkeypatch):
         if stop:
             stop.active = False
             await db.commit()
+
+
+async def test_scheduler_tick_includes_dropship_automation(monkeypatch):
+    """tick() must invoke the dropship automation job (research refresh /
+    Shopify sync / order digest) — the user's 'JARVIS does it for me'
+    pipeline — and survive its absence of keys as an honest no-op."""
+    called = {}
+
+    async def fake_dropship_tick(now=None):
+        called["ran"] = True
+        return {"at": "test", "research_refreshed": 0,
+                "shopify": {"status": "not_configured"},
+                "digests": 0}
+
+    monkeypatch.setattr("app.modules.dropship.automation.run_dropship_tick",
+                        fake_dropship_tick)
+    from app.core.scheduler import tick
+
+    await tick()
+    assert called.get("ran") is True

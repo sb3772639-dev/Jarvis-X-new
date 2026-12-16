@@ -45,6 +45,9 @@ class DropProduct(Base):
     research: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     shopify_product_id: Mapped[str | None] = mapped_column(
         String(40), nullable=True)
+    # link to inventory Product (same org) — dropship <-> stock visibility
+    inventory_product_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="researching")
     # researching | selected | listed | rejected
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -132,5 +135,8 @@ class DropResearchQuery(Base):
     result_count: Mapped[int] = mapped_column(Integer, default=0)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     results: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
+    # opt-in automation: scheduler re-runs this query at most once/24h
+    # (always labeled demo — never presented as fresh market data)
+    auto_refresh: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True)

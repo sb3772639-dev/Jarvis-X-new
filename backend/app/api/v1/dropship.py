@@ -28,6 +28,10 @@ from app.models.dropship import (
 )
 from app.modules import shopify
 from app.modules.dropship import margin_snapshot, research_products
+from app.modules.dropship.csv_import import (
+    parse_products_csv,
+    parse_suppliers_csv,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/dropship", tags=["dropshipping"])
@@ -62,6 +66,42 @@ class ProductIn(MarginIn):
     category: str | None = Field(default=None, max_length=120)
     source: str = Field(default="manual", max_length=60)
     source_url: str | None = Field(default=None, max_length=600)
+
+
+class ProductPatchIn(BaseModel):
+    """Partial product edit — only provided fields change; margin is
+    recomputed whenever any cost/price input is present (computed, never
+    guessed)."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=400)
+    description: str | None = Field(default=None, max_length=10_000)
+    category: str | None = Field(default=None, max_length=120)
+    source: str | None = Field(default=None, max_length=60)
+    source_url: str | None = Field(default=None, max_length=600)
+    status: str | None = Field(
+        default=None,
+        pattern="^(researching|selected|listed|rejected)$")
+    unit_cost_usd: float | None = Field(default=None, ge=0)
+    shipping_usd: float | None = Field(default=None, ge=0)
+    platform_fee_pct: float | None = Field(default=None, ge=0, le=100)
+    ads_cost_usd: float | None = Field(default=None, ge=0)
+    selling_price_usd: float | None = Field(default=None, ge=0)
+
+
+class CsvImportIn(BaseModel):
+    """CSV text (header row required) — parse errors come back per line
+    instead of silently dropping or zero-filling bad rows."""
+
+    csv: str = Field(min_length=1, max_length=1_000_000)
+    dry_run: bool = False
+
+
+class LinkInventoryIn(BaseModel):
+    inventory_product_id: str = Field(min_length=1, max_length=36)
+
+
+class ResearchPatchIn(BaseModel):
+    auto_refresh: bool
 
 
 class SupplierIn(BaseModel):
@@ -119,7 +159,9 @@ def _product_dict(p: DropProduct) -> dict:
         "selling_price_usd": p.selling_price_usd,
         "profit_usd": p.profit_usd, "margin_pct": p.margin_pct,
         "margin_source": p.margin_source, "research": p.research,
-        "shopify_product_id": p.shopify_product_id, "status": p.status,
+        "shopify_product_id": p.shopify_product_id,
+        "inventory_product_id": p.inventory_product_id,
+        "status": p.status,
         "created_at": p.created_at.isoformat() if p.created_at else None,
     }
 
@@ -199,8 +241,32 @@ async def research_history(ctx: ViewDep, db: DbSession,
     return [{
         "id": r.id, "query": r.query, "provider": r.provider,
         "result_count": r.result_count, "note": r.note,
+        "auto_refresh": bool(r.auto_refresh),
         "created_at": r.created_at.isoformat() if r.created_at else None,
     } for r in rows]
+
+
+@router.patch("/research/{research_id}")
+async def update_research(ctx: ManageDep, db: DbSession,
+                          research_id: str,
+                          body: ResearchPatchIn) -> dict:
+    """Opt in/out of scheduled re-search (max once/24h, always re-labeled
+    demo — automation never upgrades demo data into market data)."""
+    r = await db.scalar(select(DropResearchQuery).where(
+        DropResearchQuery.id == research_id,
+        DropResearchQuery.organization_id == ctx.org_id))
+    if not r:
+        raise NotFound("Research query")
+    r.auto_refresh = body.auto_refresh
+    await db.commit()
+    await record_audit(db, organization_id=ctx.org_id,
+                       action="dropship.research.auto_refresh_toggle",
+                       actor_user_id=ctx.user_id, entity="drop_research",
+                       entity_id=r.id,
+                       detail={"auto_refresh": r.auto_refresh},
+                       commit=True)
+    return {"id": r.id, "query": r.query,
+            "auto_refresh": r.auto_refresh}
 
 
 @router.post("/margin")
@@ -268,6 +334,163 @@ async def delete_product(ctx: ManageDep, db: DbSession,
     return {"deleted": True}
 
 
+@router.patch("/products/{product_id}")
+async def update_product(ctx: ManageDep, db: DbSession, product_id: str,
+                         body: ProductPatchIn) -> dict:
+    """Edit a product; margin recomputed from the FULL cost picture
+    (updated fields merged over stored values — never from the patch
+    alone, which would zero the untouched inputs)."""
+    p = await db.scalar(select(DropProduct).where(
+        DropProduct.id == product_id,
+        DropProduct.organization_id == ctx.org_id))
+    if not p:
+        raise NotFound("Product")
+    data = body.model_dump(exclude_unset=True)
+    if not data:
+        raise ValidationFailed("Nothing to update.")
+    # explicit null is only meaningful for nullable columns; null on a
+    # required column would blow up as a 500 IntegrityError — reject it
+    nullable_ok = {"description", "category", "source_url"}
+    nulls = [k for k, v in data.items()
+             if v is None and k not in nullable_ok]
+    if nulls:
+        raise ValidationFailed(
+            f"Field(s) cannot be null: {', '.join(sorted(nulls))}. "
+            "Send an empty string to clear text fields instead.")
+
+    cost_keys = {"unit_cost_usd", "shipping_usd", "platform_fee_pct",
+                 "ads_cost_usd", "selling_price_usd"}
+    if cost_keys & data.keys():
+        m = margin_snapshot(
+            data.get("unit_cost_usd", p.unit_cost_usd),
+            data.get("shipping_usd", p.shipping_usd),
+            data.get("selling_price_usd", p.selling_price_usd),
+            data.get("platform_fee_pct", p.platform_fee_pct),
+            data.get("ads_cost_usd", p.ads_cost_usd),
+        )
+        p.profit_usd = m["profit_usd"]
+        p.margin_pct = m["margin_pct"]
+        p.margin_source = "computed"
+
+    for key, value in data.items():
+        setattr(p, key, value)
+    await db.commit()
+    await db.refresh(p)
+    await record_audit(db, organization_id=ctx.org_id,
+                       action="dropship.product.update",
+                       actor_user_id=ctx.user_id, entity="drop_product",
+                       entity_id=p.id,
+                       detail={"fields": sorted(data),
+                               "margin_pct": p.margin_pct}, commit=True)
+    return _product_dict(p)
+
+
+@router.post("/products/import")
+async def import_products(ctx: ManageDep, db: DbSession,
+                          body: CsvImportIn) -> dict:
+    """Bulk-create products from CSV. Bad rows come back with line
+    numbers (never silently skipped, never zero-filled); duplicates of
+    an existing title in this org are counted, not overwritten."""
+    parsed = parse_products_csv(body.csv)
+    if parsed["total"] == 0:  # structural problem (header/empty/size)
+        raise ValidationFailed("; ".join(parsed["errors"][:5]))
+    if body.dry_run:
+        return {"dry_run": True, "valid_rows": len(parsed["rows"]),
+                "created": 0, "duplicates": 0,
+                "errors": parsed["errors"]}
+
+    created = duplicates = 0
+    for row in parsed["rows"]:
+        dup = await db.scalar(select(DropProduct.id).where(
+            DropProduct.organization_id == ctx.org_id,
+            DropProduct.title == row["title"]))
+        if dup:
+            duplicates += 1
+            continue
+        m = margin_snapshot(
+            float(row.get("unit_cost_usd", 0)),
+            float(row.get("shipping_usd", 0)),
+            float(row.get("selling_price_usd", 0)),
+            float(row.get("platform_fee_pct", 0)),
+            float(row.get("ads_cost_usd", 0)))
+        db.add(DropProduct(
+            id=_id(), organization_id=ctx.org_id, title=row["title"],
+            description=row.get("description"),
+            category=row.get("category"),
+            source=row.get("source", "csv_import"),
+            source_url=row.get("source_url"),
+            unit_cost_usd=float(row.get("unit_cost_usd", 0)),
+            shipping_usd=float(row.get("shipping_usd", 0)),
+            platform_fee_pct=float(row.get("platform_fee_pct", 0)),
+            ads_cost_usd=float(row.get("ads_cost_usd", 0)),
+            selling_price_usd=float(row.get("selling_price_usd", 0)),
+            profit_usd=m["profit_usd"], margin_pct=m["margin_pct"],
+            margin_source="computed", status="selected",
+            created_by=ctx.user_id,
+        ))
+        created += 1
+    await db.commit()
+    await record_audit(db, organization_id=ctx.org_id,
+                       action="dropship.product.import",
+                       actor_user_id=ctx.user_id, entity="drop_product",
+                       entity_id=None,
+                       detail={"created": created,
+                               "duplicates": duplicates,
+                               "row_errors": len(parsed["errors"])},
+                       commit=True)
+    return {"dry_run": False, "created": created,
+            "duplicates": duplicates, "errors": parsed["errors"]}
+
+
+# ------------------------------------------------------- inventory link
+
+@router.post("/products/{product_id}/link-inventory")
+async def link_inventory(ctx: ManageDep, db: DbSession, product_id: str,
+                         body: LinkInventoryIn) -> dict:
+    """Attach this dropship product to an inventory Product (same org)
+    so stock reality is visible next to the listing decision."""
+    p = await db.scalar(select(DropProduct).where(
+        DropProduct.id == product_id,
+        DropProduct.organization_id == ctx.org_id))
+    if not p:
+        raise NotFound("Product")
+    from app.models.inventory import Product as InventoryProduct
+
+    inv = await db.scalar(select(InventoryProduct).where(
+        InventoryProduct.id == body.inventory_product_id,
+        InventoryProduct.organization_id == ctx.org_id))
+    if not inv:
+        raise NotFound("Inventory product")
+    p.inventory_product_id = inv.id
+    await db.commit()
+    await record_audit(db, organization_id=ctx.org_id,
+                       action="dropship.product.link_inventory",
+                       actor_user_id=ctx.user_id, entity="drop_product",
+                       entity_id=p.id,
+                       detail={"inventory_product_id": inv.id,
+                               "sku": inv.sku}, commit=True)
+    return _product_dict(p)
+
+
+@router.delete("/products/{product_id}/link-inventory")
+async def unlink_inventory(ctx: ManageDep, db: DbSession,
+                           product_id: str) -> dict:
+    p = await db.scalar(select(DropProduct).where(
+        DropProduct.id == product_id,
+        DropProduct.organization_id == ctx.org_id))
+    if not p:
+        raise NotFound("Product")
+    old = p.inventory_product_id
+    p.inventory_product_id = None
+    await db.commit()
+    await record_audit(db, organization_id=ctx.org_id,
+                       action="dropship.product.unlink_inventory",
+                       actor_user_id=ctx.user_id, entity="drop_product",
+                       entity_id=p.id,
+                       detail={"was": old}, commit=True)
+    return _product_dict(p)
+
+
 # ------------------------------------------------------------- suppliers
 
 @router.get("/suppliers")
@@ -286,6 +509,49 @@ async def create_supplier(ctx: ManageDep, db: DbSession,
     await db.commit()
     await db.refresh(s)
     return _supplier_dict(s)
+
+
+@router.post("/suppliers/import")
+async def import_suppliers(ctx: ManageDep, db: DbSession,
+                           body: CsvImportIn) -> dict:
+    """Bulk-create suppliers from CSV. Verification stays
+    `not_verified` — imports can never claim a verified supplier."""
+    parsed = parse_suppliers_csv(body.csv)
+    if parsed["total"] == 0:
+        raise ValidationFailed("; ".join(parsed["errors"][:5]))
+    if body.dry_run:
+        return {"dry_run": True, "valid_rows": len(parsed["rows"]),
+                "created": 0, "duplicates": 0, "errors": parsed["errors"]}
+
+    created = duplicates = 0
+    for row in parsed["rows"]:
+        dup = await db.scalar(select(DropSupplier.id).where(
+            DropSupplier.organization_id == ctx.org_id,
+            DropSupplier.name == row["name"]))
+        if dup:
+            duplicates += 1
+            continue
+        db.add(DropSupplier(
+            id=_id(), organization_id=ctx.org_id, name=row["name"],
+            website=row.get("website"), country=row.get("country"),
+            contact_email=row.get("contact_email"),
+            lead_time_days=(int(row["lead_time_days"])
+                            if "lead_time_days" in row else None),
+            notes=row.get("notes"),
+            verification="not_verified",
+        ))
+        created += 1
+    await db.commit()
+    await record_audit(db, organization_id=ctx.org_id,
+                       action="dropship.supplier.import",
+                       actor_user_id=ctx.user_id, entity="drop_supplier",
+                       entity_id=None,
+                       detail={"created": created,
+                               "duplicates": duplicates,
+                               "row_errors": len(parsed["errors"])},
+                       commit=True)
+    return {"dry_run": False, "created": created,
+            "duplicates": duplicates, "errors": parsed["errors"]}
 
 
 @router.put("/suppliers/{supplier_id}/verify")
