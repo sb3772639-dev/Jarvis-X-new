@@ -11,8 +11,8 @@
 | Area | Detail |
 |---|---|
 | **Tables (4)** | `drop_products`, `drop_suppliers`, `drop_orders`, `drop_research_queries` |
-| **API (14)** | `/api/v1/dropship/...` — research, margin, products CRUD, suppliers + verify, orders + transitions, shopify proxies |
-| **Engine** | `app/modules/dropship/` — `margin_snapshot()` (explicit inputs se computed), `research_products()` (DummyJSON, labeled) |
+| **API (24)** | `/api/v1/dropship/...` — research (+ auto-refresh toggle), margin, products CRUD + **PATCH edit** + **CSV import** + **inventory link**, suppliers + verify + **CSV import**, orders + transitions, shopify proxies |
+| **Engine** | `app/modules/dropship/` — `margin_snapshot()` (explicit inputs se computed), `research_products()` (DummyJSON, labeled), **`csv_import.py`** (bulk CSV, dry-run + per-line errors), **`automation.py`** (scheduler: research refresh 24h / Shopify sync keys-gated / daily order digest — EmergencyStop-aware) |
 | **Frontend** | Dashboard → **Dropshipping** (5 tabs: Research / Products / Suppliers / Orders / Shopify) |
 | **Agent** | Voice/chat: *"dropship status"* → `dropship_status` tool + instant reply |
 | **Permissions** | `dropship.view` (employee+), `dropship.manage` (manager+) |

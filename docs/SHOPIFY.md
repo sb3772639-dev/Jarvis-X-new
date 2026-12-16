@@ -68,8 +68,12 @@ SHOPIFY_ADMIN_TOKEN=shpat_xxxxxxxxxxxxxxxx
   manual refresh.
 - **Multi-store** support nahi — ek store per deployment.
 - OAuth (per-user granular scopes) nahi — custom app permanent token.
-- Product **create/push to Shopify** (local product → store listing)
-  abhi nahi; sirf read + price update.
+- Product push ab **scheduler me** hai (`automation.py::shopify_sync`):
+  sirf `selected` products, sirf keys hone par, aur listing hamesha
+  **`draft`** hoti hai — kabhi auto-publish nahi, owner review karta hai.
+  Pending-order pull bhi isi tick me hai (pulled orders `shipped` tak
+  jaate hain, `fulfilled` kabhi nahi — spec §10 human confirmation).
+  Keys ke bina: zero network work + honest `not_configured`.
 
 ---
 

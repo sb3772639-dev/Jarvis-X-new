@@ -313,11 +313,25 @@ labelled demo fallback ke saath. Tests: 22 PASS + voice instant replies.
 
 ## 25. 🟡 Dropshipping + Shopify — flow complete, live keys/demo-data pending
 
-**Kya hai:** 4 tables, 14 API endpoints, margin calculator (explicit
+**Kya hai:** 4 tables, **24 API endpoints**, margin calculator (explicit
 inputs se computed, `margin_source: computed`), product research
 (DummyJSON **demo-labeled**), supplier manual verification, order state
 machine guards (`fulfillment_confirmed` / `refund_requested` audits), 5-tab
-Dropshipping page, `dropship_status` voice tool. Tests: 12 PASS.
+Dropshipping page, `dropship_status` voice tool. Tests: 48 PASS
+(dropship + scheduler; suite total 340).
+
+**D1 (product operations) added:**
+- `PATCH /dropship/products/{id}` — inline edit, margin full-cost se
+  recompute hota hai, status enum validated, null -> 422
+- `POST /dropship/products/import` + `/suppliers/import` — CSV bulk
+  import (dry-run preview, per-line row errors, in-file + org dedupe,
+  500-row/1 MB caps); suppliers kabhi `verified` claim nahi karte
+- `POST+DELETE /dropship/products/{id}/link-inventory` — same-org link
+- `PATCH /dropship/research/{id}` — opt-in `auto_refresh` (default off)
+- **Scheduler automation** (`app/modules/dropship/automation.py`):
+  research refresh (max once/24h, still demo-labeled), Shopify sync
+  (sirf keys hone par, warna honest `not_configured`), daily pending-order
+  digest; sab EmergencyStop-aware, ek job fail ho to baaki chalti hain
 
 **Kya nahi hai:**
 - **Research data demo hai** — DummyJSON real market demand nahi hai.
@@ -326,7 +340,8 @@ Dropshipping page, `dropship_status` voice tool. Tests: 12 PASS.
   `SHOPIFY_ADMIN_TOKEN` `.env` mein nahi hain. Keys aate hi live store
   data chalega (guide `docs/SHOPIFY.md`).
 - Supplier auto-verification nahi (sirf manual `verified_manually`).
-- Shopify webhooks / multi-store / product-push nahi.
+- Shopify webhooks / multi-store nahi (product push/pull code scheduler
+  mein hai — keys ke bina wo zero network work karta hai).
 
 **Setup:** `docs/DROPSHIPPING.md` + `docs/SHOPIFY.md`.
 
@@ -599,7 +614,7 @@ quiet-voice capture, room-noise ignore, autogain, local chitchat ×2) +
 | 22 | Social analytics | 🟡 FB/X real metrics; IG/LI scopes pending; no weekly report yet |
 | 23 | Client Finder + Outreach | 🟡 Flow complete+tested; Places/Hunter/SMTP keys pending; follow-up = reminder task only |
 | 24 | Trading department | 🟡 Paper complete+tested (22 tests); live broker adapter pending keys/choice |
-| 25 | Dropshipping + Shopify | 🟡 Flow complete+tested (12); research demo-labeled; Shopify keys pending |
+| 25 | Dropshipping + Shopify | 🟡 Flow complete+tested (24 routes, 48 tests); D1 edit/CSV/link/auto-refresh shipped; research demo-labeled; Shopify keys pending |
 | 26 | In-app notifications (bell) | 🟢 Built+tested (5); 3 event hooks; email/push channels pending SMTP/service |
 | 27 | Memory/Health/Browser/Analytics pages | 🟢 Playwright LIVE (read-only open/extract/screenshot, 12 tests); IG/LI scopes pending |
 | 28 | WhatsApp messaging | 🟡 Flow+approval+1s honest replies tested (15); Meta Cloud API keys pending |
