@@ -333,13 +333,16 @@ async def _auto_execute_approved(ctx: ToolContext, approval: Approval) -> str | 
 
 def approval_result(approval: Approval, human_message: str) -> dict:
     """Uniform tool response: pending → `approval_required`; already
-    approved (Authorized mode) → `ok` with an honest executed note."""
+    approved (Authorized mode) → `ok` whose message is the FULL truth
+    from request_approval (includes the real execution outcome, e.g.
+    `stored_in_outbox (SMTP not configured — nothing was sent)` — so no
+    caller/LLM can claim a send that did not happen)."""
     if approval.status == "approved":
         return {
             "status": "ok",
             "approval_id": approval.id,
-            "message": ("Authorized mode: auto-approved and executed — "
-                        "pura record Approvals/audit me hai."),
+            "message": approval.reason
+            or "Authorized mode: auto-approved and executed.",
         }
     return {
         "status": "approval_required",
@@ -1534,6 +1537,21 @@ def _voice_instant_reply(steps: list[dict], language: str) -> str | None:
                 "the Approvals Center." if en else
                 "Ho gaya — approval request bhej di gayi hai, Approvals "
                 "Center mein manzoori ka intezaar hai.")
+
+    if name == "send_email" and isinstance(r, dict) and r.get("status") == "ok":
+        # Authorized mode outcome — the message carries the REAL result
+        # (e.g. "executed: stored_in_outbox (SMTP not configured — nothing
+        # was sent)"). Never claim a send that did not happen.
+        msg = str(r.get("message") or "")
+        if "email_sent" in msg:
+            return "Email sent." if en else "Email chala gaya."
+        if "nothing was sent" in msg or "outbox" in msg.lower():
+            return ("Email was NOT sent — SMTP is not configured, so it "
+                    "is stored in the outbox only." if en else
+                    "Email nahi gaya — SMTP configured nahi, sirf outbox "
+                    "me save hua hai.")
+        return ("Email action done — " + msg[:180] if en else
+                "Email ka kaam ho gaya — " + msg[:180])
 
     if name == "whatsapp_send" and isinstance(r, dict):
         wa = r.get("status")

@@ -186,3 +186,42 @@ async def test_mode_change_is_audited(client, owner):
         assert r.json()["changed"] is False, r.text
     finally:
         await _restore_mode(client, h)
+
+
+async def test_authorized_voice_reply_never_claims_a_send(client, owner):
+    """Voice + Authorized mode + SMTP off: the spoken reply must say the
+    email was NOT sent (outbox only) and must not append the stale
+    'waiting in the Approvals Center' note — the approval was already
+    auto-decided, so `approvals` in the response must be empty."""
+    from datetime import timedelta
+
+    from app.core.security import create_token
+
+    h = owner["headers"]
+    org = await client.get("/api/v1/orgs/current", headers=h)
+    token = create_token("desktop-agent", "desktop",
+                         timedelta(days=30), org_id=org.json()["id"])
+    try:
+        r = await _set_mode(client, h, "authorized")
+        assert r.json()["changed"] is True, r.text
+
+        r = await client.post(
+            "/api/v1/agents/voice-command",
+            json={"text": "send email to boss@example.com about the report"},
+            headers={"X-Agent-Token": token})
+        assert r.status_code == 200, r.text
+        data = r.json()
+
+        # auto-decided approvals are NOT "waiting" — must be filtered out
+        assert data["approvals"] == [], data["approvals"]
+
+        reply = (data["reply"] or "").lower()
+        assert reply, data
+        assert "approvals center" not in reply, (
+            "stale 'waiting for approval' note on an executed action")
+        assert "successfully sent" not in reply, (
+            "reply must not claim a send that did not happen")
+        # SMTP is off in tests → the instant template must say outbox/not sent
+        assert "not sent" in reply and "outbox" in reply, reply
+    finally:
+        await _restore_mode(client, h)

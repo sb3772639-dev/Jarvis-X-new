@@ -587,12 +587,25 @@ async def voice_command(body: VoiceCommandIn, request: Request, db: DbSession) -
     )
     await db.commit()
 
+    # Only approvals STILL waiting count for the client: in Authorized
+    # mode approvals are auto-decided at creation, and returning them
+    # here made the voice layer append a false "waiting for approval"
+    # note on an action that had already executed.
+    pending_approvals: list[str] = []
+    if run.approvals:
+        waiting = (await db.scalars(
+            select(Approval).where(
+                Approval.id.in_(list(run.approvals)),
+                Approval.organization_id == org_id,
+                Approval.status == "pending"))).all()
+        pending_approvals = [w.id for w in waiting]
+
     return {
         "status": run.status,
         "reply": run.result,
         "agent": run.agent,
         "language": run.language,
-        "approvals": run.approvals,
+        "approvals": pending_approvals,
         "emergency_stop": False,
     }
 
