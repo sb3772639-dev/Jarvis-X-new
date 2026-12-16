@@ -316,15 +316,88 @@ def _to_16k(pcm: bytes, rate: int) -> "object":
     return out.astype(np.int16)
 
 
+def _input_devices(pa) -> list[int]:
+    out = []
+    for i in range(pa.get_device_count()):
+        try:
+            d = pa.get_device_info_by_index(i)
+        except Exception:  # noqa: BLE001
+            continue
+        if int(d.get("maxInputChannels", 0) or 0) > 0:
+            out.append(i)
+    return out
+
+
+def _mic_live(pa, idx: int, seconds: float = 1.5) -> bool:
+    """True when device `idx` actually delivers signal, not digital zeros.
+
+    This machine's DEFAULT input endpoint gets wedged when a process is
+    killed while holding the mic: it opens fine but returns exact zeros
+    forever, while ANOTHER endpoint of the same physical mic reads normal
+    levels (observed 2026-12-16: default peak=1, device 5 peak=32426).
+    Probe before trusting a device so Jarvis never goes deaf silently.
+    """
+    import pyaudio
+
+    import numpy as np
+
+    try:
+        s = pa.open(format=pyaudio.paInt16, channels=1, rate=SAMPLE_RATE,
+                    input=True, frames_per_buffer=CHUNK,
+                    input_device_index=idx)
+    except Exception:  # noqa: BLE001 — unsupported rate, busy, etc.
+        return False
+    peak = 0
+    end = time.time() + seconds
+    try:
+        while time.time() < end:
+            arr = np.frombuffer(
+                s.read(CHUNK, exception_on_overflow=False), dtype=np.int16)
+            if arr.size:
+                peak = max(peak, int(np.max(np.abs(arr))))
+    except Exception as exc:  # noqa: BLE001
+        # never fail silently — an invisible probe bug once made every
+        # device look dead (NameError on np), starving the mic for hours.
+        logger.debug("mic probe read failed on device %s: %s", idx, exc)
+        return False
+    finally:
+        try:
+            s.close()
+        except Exception:  # noqa: BLE001
+            pass
+    # ambient noise on a live mic measures >= ~50; the wedged endpoint
+    # reads exact 0/1 no matter how loud the room is.
+    return peak >= 10
+
+
 def open_mic():
-    """Open the default microphone, preferring 16 kHz."""
+    """Open a WORKING microphone, preferring 16 kHz and the default input.
+
+    Falls back endpoint-by-endpoint when the default reads zeros (see
+    _mic_live) — logs which device was picked.
+    """
     import pyaudio
 
     pa = pyaudio.PyAudio()
     try:
         dev_rate = int(pa.get_default_input_device_info().get("defaultSampleRate", 0))
-    except Exception:  # noqa: BLE001 â€” no default device info
+    except Exception:  # noqa: BLE001 — no default device info
         dev_rate = 0
+    try:
+        default_idx = int(pa.get_default_input_device_info().get("index", -1))
+    except Exception:  # noqa: BLE001
+        default_idx = -1
+
+    order: list[int] = []
+    if default_idx >= 0:
+        order.append(default_idx)
+    order.extend(i for i in _input_devices(pa) if i != default_idx)
+
+    chosen = -1
+    for idx in order:
+        if _mic_live(pa, idx):
+            chosen = idx
+            break
 
     stream = None
     rate = 0
@@ -332,20 +405,23 @@ def open_mic():
         if not candidate:
             continue
         try:
-            stream = pa.open(
-                format=pyaudio.paInt16,
-                channels=1,
-                rate=int(candidate),
-                input=True,
-                frames_per_buffer=CHUNK,
-            )
+            kwargs: dict = dict(
+                format=pyaudio.paInt16, channels=1, rate=int(candidate),
+                input=True, frames_per_buffer=CHUNK)
+            if chosen >= 0:
+                kwargs["input_device_index"] = chosen
+            stream = pa.open(**kwargs)
             rate = int(candidate)
             break
-        except Exception as exc:  # noqa: BLE001 â€” device may not support rate
+        except Exception as exc:  # noqa: BLE001 — device may not support rate
             logger.debug("mic refused %s Hz (%s)", candidate, exc)
     if stream is None:
         pa.terminate()
         raise RuntimeError("no microphone could be opened")
+    if chosen >= 0 and chosen != default_idx:
+        logger.warning(
+            "default mic reads zeros — falling back to input device %d",
+            chosen)
     return pa, stream, rate
 
 
