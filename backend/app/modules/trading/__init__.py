@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -159,6 +159,47 @@ async def generate_signal(db: AsyncSession, org_id: str,
         return {"status": "no_signal", "reason": verdict["reason"],
                 "source": data["source"], "data_status": data["status"]}
 
+    limits = await get_or_create_limits(db, org_id)
+
+    # min reward:risk — entry uske neeche kabhi nahi; 0 = off
+    min_rr = (limits.min_risk_reward
+              if limits.min_risk_reward is not None else 1.0)
+    price = verdict["price"]
+    stop = verdict.get("stop_loss")
+    tp = verdict.get("take_profit")
+    if min_rr > 0 and stop is not None and tp is not None:
+        dist = abs(price - stop)
+        rr = (abs(tp - price) / dist) if dist > 0 else 0.0
+        if rr < min_rr:
+            return {"status": "no_signal",
+                    "reason": (f"reward:risk {rr:.2f} below minimum "
+                               f"{min_rr:.2f} — entry skipped"),
+                    "source": data["source"],
+                    "data_status": data["status"]}
+
+    # duplicate-signal dedup — same instrument+direction within window
+    dedup_min = (limits.signal_dedup_minutes
+                 if limits.signal_dedup_minutes is not None else 30)
+    if dedup_min > 0:
+        # SQLite func.now() naive UTC stored karta hai -> naive cutoff
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - \
+            timedelta(minutes=dedup_min)
+        recent = (await db.execute(
+            select(TradingSignal).where(
+                TradingSignal.organization_id == org_id,
+                TradingSignal.instrument == instrument,
+                TradingSignal.direction == verdict["direction"],
+                TradingSignal.created_at >= cutoff,
+            ).order_by(TradingSignal.created_at.desc()).limit(1)
+        )).scalar_one_or_none()
+        if recent is not None:
+            return {"status": "duplicate",
+                    "reason": (f"same {verdict['direction']} signal for "
+                               f"{instrument} already generated within "
+                               f"{dedup_min} min — deduped"),
+                    "source": data["source"],
+                    "data_status": data["status"]}
+
     sig = TradingSignal(
         id=_id(), organization_id=org_id, strategy_id=strategy.id,
         instrument=instrument, timeframe=strategy.timeframe,
@@ -192,17 +233,35 @@ def _reset_daily_if_needed(limits: TradingRiskLimit) -> None:
     today = _now().strftime("%Y-%m-%d")
     if limits.daily_loss_reset_on != today:
         limits.daily_realized_pnl_usd = 0.0
+        limits.daily_trade_count = 0
         limits.daily_loss_reset_on = today
+
+
+def _in_blackout(start: str, end: str, now: datetime) -> bool:
+    """True jab `now` (UTC) blackout window ke andar ho.
+
+    HH:MM string comparison zero-padded form me safe hai. Window
+    midnight wrap kar sakta hai (22:00->02:00 = raat ka window).
+    """
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    cur = now.astimezone(timezone.utc).strftime("%H:%M")
+    if start < end:
+        return start <= cur < end
+    return cur >= start or cur < end   # wrap-around window
 
 
 def check_order(limits: TradingRiskLimit, account: TradingAccount,
                 open_positions: int, qty: int,
-                risk_usd: float) -> tuple[bool, str]:
+                risk_usd: float,
+                now: datetime | None = None) -> tuple[bool, str]:
     """Pure risk gate. Returns (allowed, honest_reason).
 
     Column defaults only apply after a DB flush, so every limit is
     coerced here (None -> model default) to keep the gate total.
+    Date-scoped counters reset lazily on first check of a new day.
     """
+    _reset_daily_if_needed(limits)
     max_open = limits.max_open_positions or 2
     max_daily = (limits.max_daily_loss_usd
                  if limits.max_daily_loss_usd is not None else 25.0)
@@ -210,7 +269,13 @@ def check_order(limits: TradingRiskLimit, account: TradingAccount,
               if limits.max_drawdown_pct is not None else 10.0)
     max_risk = (limits.max_risk_per_trade_usd
                 if limits.max_risk_per_trade_usd is not None else 10.0)
+    max_consec = (limits.max_consecutive_losses
+                  if limits.max_consecutive_losses is not None else 3)
+    max_trades = (limits.max_daily_trades
+                  if limits.max_daily_trades is not None else 10)
     daily_pnl = limits.daily_realized_pnl_usd or 0.0
+    consec = limits.consecutive_losses or 0
+    trades_today = limits.daily_trade_count or 0
 
     if limits.halted:
         return False, f"halted: {limits.halt_reason or 'risk halt active'}"
@@ -234,6 +299,23 @@ def check_order(limits: TradingRiskLimit, account: TradingAccount,
             limits.halt_reason = (f"drawdown {dd:.1f}% >= limit "
                                   f"{max_dd}%")
             return False, limits.halt_reason
+    # consecutive losses -> sticky halt (owner resume karta hai); 0 = off
+    if max_consec > 0 and consec >= max_consec:
+        limits.halted = True
+        limits.halt_reason = (f"{consec} consecutive losses >= limit "
+                              f"{max_consec}")
+        return False, limits.halt_reason
+    # daily trade cap -> sirf aaj ke liye, kal reset (sticky nahi); 0 = off
+    if max_trades > 0 and trades_today >= max_trades:
+        return False, (f"daily trade cap {max_trades} reached "
+                       f"({trades_today} today) — resets tomorrow")
+    # blackout window (optional, HH:MM UTC) -> no new orders
+    if limits.blackout_start and limits.blackout_end:
+        ref = now if now is not None else _now()
+        if _in_blackout(limits.blackout_start, limits.blackout_end, ref):
+            return False, (f"blackout window {limits.blackout_start}-"
+                           f"{limits.blackout_end} UTC active — no new "
+                           f"orders")
     if risk_usd > max_risk:
         return False, (f"per-trade risk ${risk_usd:.2f} exceeds limit "
                        f"${max_risk}")
@@ -302,6 +384,11 @@ async def close_position(db: AsyncSession, pos: TradingPosition,
         _reset_daily_if_needed(limits)
         limits.daily_realized_pnl_usd = round(
             limits.daily_realized_pnl_usd + pnl, 2)
+        # consecutive-loss counter: loss badhata hai, win/tie reset
+        if pnl < 0:
+            limits.consecutive_losses = (limits.consecutive_losses or 0) + 1
+        else:
+            limits.consecutive_losses = 0
         await db.commit()
     await db.refresh(pos)
     return pos

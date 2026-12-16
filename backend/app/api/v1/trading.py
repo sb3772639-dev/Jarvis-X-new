@@ -11,6 +11,7 @@ Safety (spec §9):
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from typing import Annotated, Any
 
@@ -67,12 +68,24 @@ class AccountIn(BaseModel):
     capital_usd: float = Field(default=500.0, gt=0, le=1_000_000)
 
 
+_HM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
 class RiskIn(BaseModel):
     max_risk_per_trade_usd: float | None = Field(default=None, gt=0)
     max_daily_loss_usd: float | None = Field(default=None, gt=0)
     max_drawdown_pct: float | None = Field(default=None, gt=0, le=100)
     max_open_positions: int | None = Field(default=None, ge=1, le=50)
     live_trading_enabled: bool | None = None
+    # risk caps (D2) — None = is update me chhorna (existing semantics);
+    # 0 = cap OFF (owner explicitly disabled)
+    max_consecutive_losses: int | None = Field(default=None, ge=0, le=100)
+    max_daily_trades: int | None = Field(default=None, ge=0, le=1000)
+    min_risk_reward: float | None = Field(default=None, ge=0, le=100)
+    signal_dedup_minutes: int | None = Field(default=None, ge=0, le=1440)
+    # blackout window HH:MM UTC — "" = clear, warna dono side chahiye
+    blackout_start: str | None = Field(default=None, max_length=5)
+    blackout_end: str | None = Field(default=None, max_length=5)
 
 
 class StrategyIn(BaseModel):
@@ -138,6 +151,15 @@ def _risk_dict(r: TradingRiskLimit) -> dict:
         "halted": r.halted, "halt_reason": r.halt_reason,
         "daily_realized_pnl_usd": r.daily_realized_pnl_usd,
         "daily_loss_reset_on": r.daily_loss_reset_on,
+        # risk caps (D2)
+        "max_consecutive_losses": r.max_consecutive_losses,
+        "max_daily_trades": r.max_daily_trades,
+        "min_risk_reward": r.min_risk_reward,
+        "signal_dedup_minutes": r.signal_dedup_minutes,
+        "blackout_start": r.blackout_start,
+        "blackout_end": r.blackout_end,
+        "daily_trade_count": r.daily_trade_count or 0,
+        "consecutive_losses": r.consecutive_losses or 0,
     }
 
 
@@ -274,10 +296,33 @@ async def put_risk(ctx: ManageDep, db: DbSession,
             "Only admin/owner may enable live trading.")
     for field in ("max_risk_per_trade_usd", "max_daily_loss_usd",
                   "max_drawdown_pct", "max_open_positions",
-                  "live_trading_enabled"):
+                  "live_trading_enabled", "max_consecutive_losses",
+                  "max_daily_trades", "min_risk_reward",
+                  "signal_dedup_minutes"):
         val = getattr(body, field)
         if val is not None:
             setattr(limits, field, val)
+    # blackout window: "" = clear; warna dono side valid HH:MM + alag
+    bs, be = body.blackout_start, body.blackout_end
+    if bs == "" or be == "":
+        if bs in ("", None) and be in ("", None):
+            limits.blackout_start = None
+            limits.blackout_end = None
+        else:
+            raise ValidationFailed(
+                "Blackout clear karne ke liye start aur end dono khaali "
+                "chhodein; warna dono HH:MM (UTC) dein.")
+    elif bs is not None or be is not None:
+        if not (bs and be and _HM.match(bs) and _HM.match(be)):
+            raise ValidationFailed(
+                "Blackout window: start aur end dono valid HH:MM (UTC) "
+                "hone chahiye (jaise 13:00).")
+        if bs == be:
+            raise ValidationFailed(
+                "Blackout start aur end same nahi ho sakte (wo poora din "
+                "block kar deta).")
+        limits.blackout_start = bs
+        limits.blackout_end = be
     await db.commit()
     await record_audit(db, organization_id=ctx.org_id,
                        action="trading.risk.update",
@@ -464,6 +509,9 @@ async def place_order(ctx: ManageDep, db: DbSession,
 
     allowed, reason = check_order(limits, acct, open_count, body.qty,
                                   risk_usd)
+    if allowed:
+        # aaj ka trade count — allowed order hi cap consume karta hai
+        limits.daily_trade_count = (limits.daily_trade_count or 0) + 1
     if not allowed:
         order = TradingOrder(
             id=_id(), organization_id=ctx.org_id, account_id=acct.id,

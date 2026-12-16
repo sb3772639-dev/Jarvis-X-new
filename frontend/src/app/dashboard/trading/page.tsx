@@ -42,6 +42,15 @@ type Risk = {
   halt_reason: string | null;
   daily_realized_pnl_usd: number;
   daily_loss_reset_on: string | null;
+  // risk caps (D2) — numeric caps 0 = off; null = backend default
+  max_consecutive_losses: number | null;
+  max_daily_trades: number | null;
+  min_risk_reward: number | null;
+  signal_dedup_minutes: number | null;
+  blackout_start: string | null;
+  blackout_end: string | null;
+  daily_trade_count: number;
+  consecutive_losses: number;
 };
 
 type Account = {
@@ -273,6 +282,14 @@ export default function TradingPage() {
           max_daily_loss_usd: Number(risk?.max_daily_loss_usd),
           max_drawdown_pct: Number(risk?.max_drawdown_pct),
           max_open_positions: Number(risk?.max_open_positions),
+          // risk caps (D2): null = backend ko value chhodne do
+          max_consecutive_losses: risk?.max_consecutive_losses ?? null,
+          max_daily_trades: risk?.max_daily_trades ?? null,
+          min_risk_reward: risk?.min_risk_reward ?? null,
+          signal_dedup_minutes: risk?.signal_dedup_minutes ?? null,
+          // "" = clear; warna dono side HH:MM chahiye (backend validate)
+          blackout_start: risk?.blackout_start ?? "",
+          blackout_end: risk?.blackout_end ?? "",
         },
       });
       return "Risk limits save ho gayin.";
@@ -706,6 +723,88 @@ export default function TradingPage() {
                   setRisk({ ...risk, max_open_positions: Number(e.target.value) })
                 }
               />
+              <div className="grid grid-cols-2 gap-3">
+                <Input
+                  label="Max consecutive losses (0 = off)"
+                  type="number"
+                  value={risk.max_consecutive_losses ?? ""}
+                  placeholder="3"
+                  onChange={(e) =>
+                    setRisk({
+                      ...risk,
+                      max_consecutive_losses:
+                        e.target.value === "" ? null : Number(e.target.value),
+                    })
+                  }
+                />
+                <Input
+                  label="Max trades per day (0 = off)"
+                  type="number"
+                  value={risk.max_daily_trades ?? ""}
+                  placeholder="10"
+                  onChange={(e) =>
+                    setRisk({
+                      ...risk,
+                      max_daily_trades:
+                        e.target.value === "" ? null : Number(e.target.value),
+                    })
+                  }
+                />
+                <Input
+                  label="Min reward:risk (0 = off)"
+                  type="number"
+                  step="0.1"
+                  value={risk.min_risk_reward ?? ""}
+                  placeholder="1.0"
+                  onChange={(e) =>
+                    setRisk({
+                      ...risk,
+                      min_risk_reward:
+                        e.target.value === "" ? null : Number(e.target.value),
+                    })
+                  }
+                />
+                <Input
+                  label="Signal dedup minutes (0 = off)"
+                  type="number"
+                  value={risk.signal_dedup_minutes ?? ""}
+                  placeholder="30"
+                  onChange={(e) =>
+                    setRisk({
+                      ...risk,
+                      signal_dedup_minutes:
+                        e.target.value === "" ? null : Number(e.target.value),
+                    })
+                  }
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <Input
+                  label="Blackout start (HH:MM UTC)"
+                  placeholder="22:00"
+                  value={risk.blackout_start ?? ""}
+                  onChange={(e) =>
+                    setRisk({ ...risk, blackout_start: e.target.value })
+                  }
+                />
+                <Input
+                  label="Blackout end (HH:MM UTC)"
+                  placeholder="02:00"
+                  value={risk.blackout_end ?? ""}
+                  onChange={(e) =>
+                    setRisk({ ...risk, blackout_end: e.target.value })
+                  }
+                />
+              </div>
+              <p className="text-xs text-jx-muted">
+                Live counters — aaj ke trades: {risk.daily_trade_count} /{" "}
+                {risk.max_daily_trades ?? 10} · Consecutive losses:{" "}
+                {risk.consecutive_losses} / {risk.max_consecutive_losses ?? 3}
+                {risk.blackout_start && risk.blackout_end
+                  ? ` · Blackout: ${risk.blackout_start}-${risk.blackout_end} UTC`
+                  : ""}
+                {canManage ? null : " (read-only — manage permission chahiye)"}
+              </p>
               {canManage ? (
                 <Button disabled={busy} onClick={saveRisk}>
                   Save limits
@@ -986,7 +1085,8 @@ export default function TradingPage() {
               </div>
               <p className="mt-2 text-xs text-jx-muted">
                 Risk gate khud check karta hai: halt, max positions,
-                per-trade risk. SL ke bagair risk estimate market price se
+                per-trade risk, consecutive-loss halt, daily trade cap,
+                blackout window. SL ke bagair risk estimate market price se
                 hota hai.
               </p>
             </Card>

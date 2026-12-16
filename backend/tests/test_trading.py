@@ -336,3 +336,240 @@ async def test_unknown_account_404(client, owner):
                           json={"account_id": "nope", "side": "buy",
                                 "qty": 1, "mode": "paper"})
     assert r.status_code == 404
+
+
+# ------------------------------------------- risk caps (D2): consecutive
+# losses, daily trades, min R:R, blackout window, signal dedup
+
+def _gate_limits(**kw) -> TradingRiskLimit:
+    return TradingRiskLimit(id="x", organization_id="o", **kw)
+
+
+def _gate_acct() -> TradingAccount:
+    return TradingAccount(id="a", organization_id="o", name="t",
+                          capital_usd=500, equity_usd=500,
+                          peak_equity_usd=500)
+
+
+def test_risk_gate_consecutive_losses_halt():
+    limits = _gate_limits(consecutive_losses=3)      # default cap = 3
+    allowed, reason = check_order(limits, _gate_acct(), 0, 1, 0.0)
+    assert not allowed
+    assert "consecutive" in reason
+    assert limits.halted is True                      # sticky till resume
+
+
+def test_risk_gate_consecutive_loss_zero_disables_cap():
+    limits = _gate_limits(consecutive_losses=99,
+                          max_consecutive_losses=0)  # 0 = owner ne off
+    allowed, reason = check_order(limits, _gate_acct(), 0, 1, 0.0)
+    assert allowed and reason == "ok"
+
+
+def test_risk_gate_daily_trade_cap_is_not_sticky():
+    # aaj ki date pehle se set (flushed row jaisa) — warna lazy reset
+    # counter ko 0 kar deta
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    limits = _gate_limits(daily_trade_count=10,
+                          daily_loss_reset_on=today)  # default cap = 10
+    allowed, reason = check_order(limits, _gate_acct(), 0, 1, 0.0)
+    assert not allowed
+    assert "daily trade cap" in reason
+    assert "resets tomorrow" in reason
+    # unflushed instance par halted None ho sakta hai — matlab not halted
+    assert not limits.halted                          # kal ke liye block nahi
+
+
+def test_risk_gate_blackout_window():
+    limits = _gate_limits(blackout_start="13:00",
+                          blackout_end="14:00")
+    inside = datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc)
+    outside = datetime(2026, 6, 1, 15, 0, tzinfo=timezone.utc)
+    a1, r1 = check_order(limits, _gate_acct(), 0, 1, 0.0, now=inside)
+    a2, r2 = check_order(limits, _gate_acct(), 0, 1, 0.0, now=outside)
+    assert not a1 and "blackout" in r1
+    assert a2 and r2 == "ok"
+
+
+def test_risk_gate_blackout_wraps_midnight():
+    limits = _gate_limits(blackout_start="22:00",
+                          blackout_end="02:00")
+    for hour, blocked in ((23, True), (1, True), (12, False)):
+        now = datetime(2026, 6, 1, hour, 30, tzinfo=timezone.utc)
+        allowed, reason = check_order(limits, _gate_acct(), 0, 1, 0.0,
+                                      now=now)
+        assert allowed is (not blocked), f"hour {hour}: {reason}"
+        if blocked:
+            assert "blackout" in reason
+
+
+def test_risk_gate_coerces_unflushed_none_counters():
+    # column defaults sirf flush ke baad apply hote hain — gate ko None
+    # par crash nahi karna chahiye (regression: total gate)
+    limits = TradingRiskLimit(id="x", organization_id="o")
+    allowed, reason = check_order(limits, _gate_acct(), 0, 1, 5.0)
+    assert allowed and reason == "ok"
+
+
+async def test_risk_put_extended_caps_roundtrip(client, owner):
+    r = await client.put("/api/v1/trading/risk", headers=owner["headers"],
+                         json={"max_consecutive_losses": 4,
+                               "max_daily_trades": 6,
+                               "min_risk_reward": 1.5,
+                               "signal_dedup_minutes": 45,
+                               "blackout_start": "13:00",
+                               "blackout_end": "14:00"})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["max_consecutive_losses"] == 4
+    assert data["max_daily_trades"] == 6
+    assert data["min_risk_reward"] == 1.5
+    assert data["signal_dedup_minutes"] == 45
+    assert data["blackout_start"] == "13:00"
+    assert data["blackout_end"] == "14:00"
+    assert data["daily_trade_count"] == 0
+    assert data["consecutive_losses"] == 0
+
+    # garbage format -> 422 (honest validation, no silent accept)
+    r2 = await client.put("/api/v1/trading/risk", headers=owner["headers"],
+                          json={"blackout_start": "25:99",
+                                "blackout_end": "14:00"})
+    assert r2.status_code == 422
+    # one-sided window -> 422
+    r3 = await client.put("/api/v1/trading/risk", headers=owner["headers"],
+                          json={"blackout_start": "10:00"})
+    assert r3.status_code == 422
+    # identical times (poora din block) -> 422
+    r4 = await client.put("/api/v1/trading/risk", headers=owner["headers"],
+                          json={"blackout_start": "09:00",
+                                "blackout_end": "09:00"})
+    assert r4.status_code == 422
+    # explicit clear with empty strings -> both None
+    r5 = await client.put("/api/v1/trading/risk", headers=owner["headers"],
+                          json={"blackout_start": "", "blackout_end": ""})
+    assert r5.status_code == 200, r5.text
+    assert r5.json()["blackout_start"] is None
+    assert r5.json()["blackout_end"] is None
+
+
+async def test_daily_trade_cap_blocks_second_order(client, owner):
+    acct = (await client.post("/api/v1/trading/accounts",
+                              headers=owner["headers"],
+                              json={"name": "DC", "instrument": "MNQ"}
+                              )).json()
+    await client.put("/api/v1/trading/risk", headers=owner["headers"],
+                     json={"max_daily_trades": 1,
+                           "max_risk_per_trade_usd": 1_000_000.0})
+    body = {"account_id": acct["id"], "side": "buy", "qty": 1,
+            "mode": "paper", "order_type": "limit", "limit_price": 21000.0}
+    r1 = await client.post("/api/v1/trading/orders",
+                           headers=owner["headers"], json=body)
+    assert r1.status_code == 201, r1.text
+    assert r1.json()["status"] == "filled"   # limit fill — koi fetch nahi
+
+    r2 = await client.post("/api/v1/trading/orders",
+                           headers=owner["headers"], json=body)
+    assert r2.status_code == 201, r2.text
+    data = r2.json()
+    assert data["status"] == "rejected"
+    assert data["risk_blocked"] is True
+    assert "daily trade cap" in data["rejection_reason"]
+
+    risk = (await client.get("/api/v1/trading/risk",
+                             headers=owner["headers"])).json()
+    # rejected order cap consume Nahi karta
+    assert risk["daily_trade_count"] == 1
+
+
+async def test_consecutive_loss_counter_updates_on_close(client, owner,
+                                                         monkeypatch):
+    acct = (await client.post("/api/v1/trading/accounts",
+                              headers=owner["headers"],
+                              json={"name": "CL", "instrument": "MNQ"}
+                              )).json()
+    await client.put("/api/v1/trading/risk", headers=owner["headers"],
+                     json={"max_risk_per_trade_usd": 1_000_000.0})
+
+    def candles_at(close: float):
+        async def fake(*_a, **_k):
+            return {"candles": [{"open": close, "high": close,
+                                "low": close, "close": close,
+                                "volume": 1.0}],
+                    "source": "demo", "status": "ok"}
+        monkeypatch.setattr("app.modules.trading.data.fetch_candles", fake)
+
+    body = {"account_id": acct["id"], "side": "buy", "qty": 1,
+            "mode": "paper", "order_type": "limit", "limit_price": 21000.0}
+
+    # --- loss: fill 21000, exit 20990 -> counter = 1, halt nahi (cap 3)
+    o1 = await client.post("/api/v1/trading/orders",
+                           headers=owner["headers"], json=body)
+    assert o1.json()["status"] == "filled", o1.text
+    pos = (await client.get("/api/v1/trading/positions?status=open",
+                            headers=owner["headers"])).json()[0]
+    candles_at(20990.0)
+    c1 = await client.post(f"/api/v1/trading/positions/{pos['id']}/close",
+                           headers=owner["headers"], json={"reason": "stop"})
+    assert c1.status_code == 200, c1.text
+    assert c1.json()["realized_pnl_usd"] < 0
+    risk = (await client.get("/api/v1/trading/risk",
+                             headers=owner["headers"])).json()
+    assert risk["consecutive_losses"] == 1
+    assert risk["halted"] is False
+
+    # --- win: fill 21000, exit 21010 -> counter reset = 0
+    o2 = await client.post("/api/v1/trading/orders",
+                           headers=owner["headers"], json=body)
+    assert o2.json()["status"] == "filled", o2.text
+    pos2 = (await client.get("/api/v1/trading/positions?status=open",
+                             headers=owner["headers"])).json()[0]
+    candles_at(21010.0)
+    c2 = await client.post(f"/api/v1/trading/positions/{pos2['id']}/close",
+                           headers=owner["headers"], json={"reason": "target"})
+    assert c2.status_code == 200, c2.text
+    assert c2.json()["realized_pnl_usd"] > 0
+    risk2 = (await client.get("/api/v1/trading/risk",
+                              headers=owner["headers"])).json()
+    assert risk2["consecutive_losses"] == 0
+
+
+async def test_signal_dedup_and_min_reward_risk(client, owner, monkeypatch):
+    async def fake_fetch(*_a, **_k):
+        return {"candles": [{"open": 1.0, "high": 1.0, "low": 1.0,
+                            "close": 1.0, "volume": 1.0}],
+                "source": "demo", "status": "ok"}
+
+    def fake_eval(_rules, _candles):
+        # rr = (110-100)/(100-95) = 2.0
+        return {"direction": "long", "reason": "test setup",
+                "price": 100.0, "stop_loss": 95.0,
+                "take_profit": 110.0, "confidence": 0.6}
+
+    monkeypatch.setattr("app.modules.trading.data.fetch_candles", fake_fetch)
+    monkeypatch.setattr("app.modules.trading.evaluate_signal", fake_eval)
+
+    r = await client.post("/api/v1/trading/strategies",
+                          headers=owner["headers"],
+                          json={"name": "Dedup", "rules": {}})
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    gen = f"/api/v1/trading/signals/generate?strategy_id={sid}"
+
+    # pehla signal: rr 2.0 >= default min 1.0 -> ok
+    r1 = await client.post(gen, headers=owner["headers"])
+    assert r1.status_code == 201, r1.text
+    assert r1.json()["status"] == "ok", r1.text
+
+    # turant dobara: same instrument+direction within 30 min -> dedup
+    r2 = await client.post(gen, headers=owner["headers"])
+    assert r2.status_code == 201, r2.text
+    assert r2.json()["status"] == "duplicate"
+    assert "deduped" in r2.json()["reason"]
+
+    # min R:R 5.0 > actual 2.0 -> honest no_signal, entry skip
+    await client.put("/api/v1/trading/risk", headers=owner["headers"],
+                     json={"min_risk_reward": 5.0})
+    r3 = await client.post(gen, headers=owner["headers"])
+    data3 = r3.json()
+    assert data3["status"] == "no_signal"
+    assert "below minimum" in data3["reason"]

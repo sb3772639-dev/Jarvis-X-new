@@ -31,9 +31,22 @@
 3. **Risk limits** (`trading_risk_limits`): max risk/trade, max daily loss,
    max drawdown %, max open positions. Limit cross → order reject +
    **sticky halt**. Halt hatane ke liye admin/owner + `confirm=true`.
-4. **`None` limits** model defaults par coerce hote hain (column defaults
+4. **Risk caps (D2):**
+   - `max_consecutive_losses` (default 3) — loss streak → **sticky halt**.
+   - `max_daily_trades` (default 10) — aaj ke orders ka cap; rejected
+     order cap consume **nahi** karta; reset har naye din (lazy, gate me).
+   - `min_risk_reward` (default 1.0) — signal isse neeche R:R ho to
+     entry `no_signal` (honest reason) hoti hai.
+   - `blackout_start/end` (HH:MM UTC) — window me naye orders reject;
+     midnight wrap supported (22:00→02:00). Set: dono side; clear: dono
+     khaali. Identical times = 422 (poora din block ho jata).
+   - `signal_dedup_minutes` (default 30) — same instrument+direction ka
+     duplicate signal window me `duplicate` status se return hota hai.
+   - Numeric caps me **0 = off**; UI Risk tab me sab inputs + live
+     counters (`daily_trade_count`, `consecutive_losses`).
+5. **`None` limits** model defaults par coerce hote hain (column defaults
    pre-flush par apply nahi hote) — test-covered.
-5. **Market data**: Yahoo Finance free (`NQ=F` for MNQ) → agar na mile to
+6. **Market data**: Yahoo Finance free (`NQ=F` for MNQ) → agar na mile to
    labeled `demo` random-walk fallback. **Har candle/signal par `source`
    field** (`yahoo` / `demo`) — UI me bhi color-coded.
 

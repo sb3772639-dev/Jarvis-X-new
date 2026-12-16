@@ -63,6 +63,15 @@ class TradingRiskLimit(Base):
     max_daily_loss_usd: Mapped[float] = mapped_column(Float, default=25.0)
     max_drawdown_pct: Mapped[float] = mapped_column(Float, default=10.0)
     max_open_positions: Mapped[int] = mapped_column(Integer, default=2)
+    # --- risk caps (D2): consecutive losses, daily trades, R:R, blackout ---
+    # non-null + python default => ALTER patch bhi DEFAULT literal lagata hai
+    max_consecutive_losses: Mapped[int] = mapped_column(Integer, default=3)
+    max_daily_trades: Mapped[int] = mapped_column(Integer, default=10)
+    min_risk_reward: Mapped[float] = mapped_column(Float, default=1.0)
+    signal_dedup_minutes: Mapped[int] = mapped_column(Integer, default=30)
+    # optional no-trade window, HH:MM UTC; both set together or neither
+    blackout_start: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    blackout_end: Mapped[str | None] = mapped_column(String(5), nullable=True)
     # live trading master switch — False means ONLY paper orders allowed
     live_trading_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     # automatic halt when limits hit (engine sets; owner clears)
@@ -72,6 +81,8 @@ class TradingRiskLimit(Base):
     daily_realized_pnl_usd: Mapped[float] = mapped_column(Float, default=0.0)
     daily_loss_reset_on: Mapped[str | None] = mapped_column(
         String(10), nullable=True)   # YYYY-MM-DD of last reset
+    daily_trade_count: Mapped[int] = mapped_column(Integer, default=0)
+    consecutive_losses: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(),
         onupdate=func.now())

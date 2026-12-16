@@ -613,7 +613,7 @@ quiet-voice capture, room-noise ignore, autogain, local chitchat ×2) +
 | 21 | Content scheduler (auto-publish) | 🟢 Approved + due post khud publish; emergency-stop honored; tested |
 | 22 | Social analytics | 🟡 FB/X real metrics; IG/LI scopes pending; no weekly report yet |
 | 23 | Client Finder + Outreach | 🟡 Flow complete+tested; Places/Hunter/SMTP keys pending; follow-up = reminder task only |
-| 24 | Trading department | 🟡 Paper complete+tested (22 tests); live broker adapter pending keys/choice |
+| 24 | Trading department | 🟡 Paper complete+tested (32 tests incl. D2 risk caps: consec/daily-trades/RR/blackout/dedup); live broker adapter pending keys/choice |
 | 25 | Dropshipping + Shopify | 🟡 Flow complete+tested (24 routes, 48 tests); D1 edit/CSV/link/auto-refresh shipped; research demo-labeled; Shopify keys pending |
 | 26 | In-app notifications (bell) | 🟢 Built+tested (5); 3 event hooks; email/push channels pending SMTP/service |
 | 27 | Memory/Health/Browser/Analytics pages | 🟢 Playwright LIVE (read-only open/extract/screenshot, 12 tests); IG/LI scopes pending |
@@ -830,9 +830,13 @@ har feature real backend endpoint ya real external API call karta hai
   parity test `desktop/agent.py` ke ACTIONS dict se drift nahi hone deta.
 
 **Baki PARTIAL/MISSING (imandar list — aglay phases):**
-1. 🟡 **Trading risk caps:** consecutive-loss limit, max daily trades,
-   minimum risk:R:R, news/blackout window, duplicate-signal dedup — abhi
-   sirf maujooda risk gate (halt / drawdown / daily-loss %).
+1. ✅ **Trading risk caps (D2 — done):** consecutive-loss limit (default
+   3, sticky halt), max daily trades (default 10, daily reset, non-sticky),
+   minimum reward:risk (default 1.0), blackout window (HH:MM UTC, midnight
+   wrap, dono side ya clear), duplicate-signal dedup (default 30 min).
+   Sab `TradingRiskLimit` me, gate `check_order` + `generate_signal` me,
+   UI Risk tab me; 0 = cap off. Tests: 32 (`test_trading.py`).
+   News calendar window abhi nahi (blackout manual hai).
 2. 🟡 **Task Verification Engine (Part 12):** expected-vs-actual
    verification ka koi abstraction nahi — tool confirmation ko hi "done"
    maana jata hai.
