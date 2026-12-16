@@ -117,7 +117,7 @@ export default function ComputerPage() {
       {notice ? <SuccessNote message={notice} /> : null}
 
       {stop?.active ? (
-        <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-200">
+        <div className="rounded-lg border border-zinc-500/40 bg-zinc-500/10 p-4 text-sm text-zinc-200">
           <b>⛔ EMERGENCY STOP ACTIVE</b> — {stop.reason || "koi reason nahi"}{" "}
           {stop.activated_at
             ? `(since ${new Date(stop.activated_at).toLocaleString()})`
@@ -130,7 +130,7 @@ export default function ComputerPage() {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card>
           <h3 className="mb-2 font-bold">Approval queue</h3>
-          <p className="text-3xl font-bold text-cyan-300">
+          <p className="text-3xl font-bold text-zinc-300">
             {pending.length}
           </p>
           <p className="text-xs text-jx-muted">
@@ -140,7 +140,7 @@ export default function ComputerPage() {
         </Card>
         <Card>
           <h3 className="mb-2 font-bold">Recent computer-control jobs</h3>
-          <p className="text-3xl font-bold text-cyan-300">
+          <p className="text-3xl font-bold text-zinc-300">
             {approvals.length}
           </p>
           <p className="text-xs text-jx-muted">
@@ -178,7 +178,7 @@ export default function ComputerPage() {
                   key={a.action}
                   className="rounded-lg border border-white/10 p-2.5"
                 >
-                  <div className="font-mono text-sm font-semibold text-cyan-300">
+                  <div className="font-mono text-sm font-semibold text-zinc-300">
                     {a.action}
                   </div>
                   <div className="text-xs text-jx-muted">{a.description}</div>
@@ -214,7 +214,7 @@ export default function ComputerPage() {
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-sm font-semibold text-cyan-300">
+                      <span className="font-mono text-sm font-semibold text-zinc-300">
                         {String(payload.action || a.target || "action")}
                       </span>
                       <Badge

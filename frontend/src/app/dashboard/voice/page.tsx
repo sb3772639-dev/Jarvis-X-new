@@ -99,19 +99,19 @@ export default function VoicePage() {
           <h3 className="mb-2 font-bold">Hotkeys (desktop par)</h3>
           <ul className="space-y-1.5 text-sm text-jx-muted">
             <li>
-              <span className="font-mono text-cyan-300">Hey Jarvis</span> —
+              <span className="font-mono text-zinc-300">Hey Jarvis</span> —
               wake word, phir command bolo
             </li>
             <li>
-              <span className="font-mono text-cyan-300">Ctrl+Alt+M</span> —
+              <span className="font-mono text-zinc-300">Ctrl+Alt+M</span> —
               mic mute / unmute
             </li>
             <li>
-              <span className="font-mono text-cyan-300">Ctrl+Alt+T</span> —
+              <span className="font-mono text-zinc-300">Ctrl+Alt+T</span> —
               push-to-talk (abhi bolo)
             </li>
             <li>
-              <span className="font-mono text-cyan-300">
+              <span className="font-mono text-zinc-300">
                 Ctrl+Alt+Shift+E
               </span>{" "}
               — Emergency Stop (sirf activate hota hai)
@@ -129,11 +129,11 @@ export default function VoicePage() {
           <ul className="space-y-1.5 text-sm text-jx-muted">
             <li>
               Greeting / apps / tasks / chitchat:{" "}
-              <span className="text-emerald-400">local, ~0s</span> (koi AI call
+              <span className="text-zinc-400">local, ~0s</span> (koi AI call
               nahi)
             </li>
             <li>
-              AI sawal: <span className="text-amber-400">6–16s</span> (1 Gemini
+              AI sawal: <span className="text-zinc-400">6–16s</span> (1 Gemini
               call, network-bound) + awaz ~5s
             </li>
             <li>
@@ -160,7 +160,7 @@ export default function VoicePage() {
                 className="rounded-lg border border-white/10 p-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-cyan-300">
+                  <span className="text-sm font-semibold text-zinc-300">
                     🗣 {r.text}
                   </span>
                   <div className="flex items-center gap-2">

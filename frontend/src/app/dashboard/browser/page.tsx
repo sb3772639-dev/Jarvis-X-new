@@ -143,7 +143,7 @@ export default function BrowserPage() {
             </Link>
           </div>
           {!canComputer ? (
-            <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-200">
+            <p className="mt-3 rounded-lg border border-zinc-500/30 bg-zinc-500/5 p-2 text-xs text-zinc-200">
               Aapke role me computer.use permission nahi hai — manager+ role
               chahiye desktop control ke liye.
             </p>
@@ -198,7 +198,7 @@ export default function BrowserPage() {
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   placeholder="https://example.com"
-                  className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-cyan-500/60"
+                  className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-zinc-500/60"
                   aria-label="URL"
                 />
               </div>
@@ -226,7 +226,7 @@ export default function BrowserPage() {
                 </Button>
               </div>
               {!canComputer ? (
-                <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-200">
+                <p className="mt-3 rounded-lg border border-zinc-500/30 bg-zinc-500/5 p-2 text-xs text-zinc-200">
                   computer.use permission chahiye (manager+ role).
                 </p>
               ) : null}
@@ -304,7 +304,7 @@ export default function BrowserPage() {
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 p-3 text-sm"
               >
                 <div>
-                  <span className="font-mono text-cyan-300">
+                  <span className="font-mono text-zinc-300">
                     {String(a.payload.action ?? "action")}
                   </span>{" "}
                   <span className="text-jx-muted">

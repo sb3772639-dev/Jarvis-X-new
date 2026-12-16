@@ -158,7 +158,7 @@ export function DataTable<T extends { id: string }>({
       {error && (
         <div
           role="alert"
-          className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200"
+          className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200"
         >
           {error}
         </div>

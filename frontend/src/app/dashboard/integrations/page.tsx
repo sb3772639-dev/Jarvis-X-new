@@ -217,12 +217,12 @@ export default function IntegrationsPage() {
       />
 
       {error && (
-        <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+        <div role="alert" className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
           {error}
         </div>
       )}
       {note && (
-        <div className="mb-4 rounded-lg border border-cyan-400/40 bg-cyan-400/8 px-3 py-2 text-sm text-cyan-200">
+        <div className="mb-4 rounded-lg border border-zinc-400/40 bg-zinc-400/8 px-3 py-2 text-sm text-zinc-200">
           {note}
         </div>
       )}
@@ -249,7 +249,7 @@ export default function IntegrationsPage() {
                   </div>
 
                   {i.error && (
-                    <div className="mt-2 text-xs text-red-300">{i.error}</div>
+                    <div className="mt-2 text-xs text-zinc-300">{i.error}</div>
                   )}
 
                   {i.status === "connected" ? (
@@ -260,7 +260,7 @@ export default function IntegrationsPage() {
                       {canManage && (
                         <button
                           onClick={() => void disconnect(i.provider)}
-                          className="text-xs text-red-400 hover:text-red-300"
+                          className="text-xs text-zinc-400 hover:text-zinc-300"
                         >
                           Disconnect
                         </button>
@@ -317,7 +317,7 @@ export default function IntegrationsPage() {
                     {canManage && (
                       <button
                         onClick={() => void removeWebhook(w.id)}
-                        className="text-xs text-red-400 hover:text-red-300"
+                        className="text-xs text-zinc-400 hover:text-zinc-300"
                       >
                         Delete
                       </button>
@@ -362,11 +362,11 @@ export default function IntegrationsPage() {
             </form>
 
             {whSecret && (
-              <div className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+              <div className="mt-3 rounded-lg border border-zinc-500/40 bg-zinc-500/10 p-3 text-xs text-zinc-200">
                 <strong>Signing secret (shown once):</strong>
                 <code className="mt-1 block break-all">{whSecret}</code>
                 <button
-                  className="mt-1 text-cyan-400 hover:underline"
+                  className="mt-1 text-zinc-400 hover:underline"
                   onClick={() => void navigator.clipboard.writeText(whSecret)}
                 >
                   Copy to clipboard
@@ -404,9 +404,9 @@ export default function IntegrationsPage() {
               <Card key={m.id} className="!p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0"><div className="font-medium text-white">{m.name}</div><div className="break-all text-xs text-jx-muted">{m.endpoint}</div><div className="mt-1 text-xs text-jx-muted">Connection: {m.connection_status}{m.checked_at ? ` · checked ${fmtDateTime(m.checked_at)}` : ""}{m.has_token ? " · token stored" : ""}</div></div>
-                  <div className="flex items-center gap-3"><Badge status={m.is_active ? "active" : "disabled"} />{canManage && <><button onClick={() => void probeMcp(m.id)} className="text-xs text-cyan-300">Probe</button><button onClick={() => void toggleMcp(m)} className="text-xs text-cyan-300">{m.is_active ? "Pause" : "Activate"}</button><button onClick={() => void deleteMcp(m)} className="text-xs text-red-400">Delete</button></>}</div>
+                  <div className="flex items-center gap-3"><Badge status={m.is_active ? "active" : "disabled"} />{canManage && <><button onClick={() => void probeMcp(m.id)} className="text-xs text-zinc-300">Probe</button><button onClick={() => void toggleMcp(m)} className="text-xs text-zinc-300">{m.is_active ? "Pause" : "Activate"}</button><button onClick={() => void deleteMcp(m)} className="text-xs text-zinc-400">Delete</button></>}</div>
                 </div>
-                {m.last_error && <p className="mt-2 text-xs text-red-300">{m.last_error}</p>}
+                {m.last_error && <p className="mt-2 text-xs text-zinc-300">{m.last_error}</p>}
                 {m.discovered_tools.length > 0 && <div className="mt-3 border-t border-white/10 pt-3"><div className="mb-2 text-xs font-semibold text-jx-muted">Choose tools Jarvis may request (approval required per call)</div><div className="grid gap-2 sm:grid-cols-2">{m.discovered_tools.map((tool) => <label key={tool.name} className="flex gap-2 rounded border border-white/10 p-2 text-xs"><input type="checkbox" disabled={!canManage || m.connection_status !== "connected"} checked={m.allowed_tools.includes(tool.name)} onChange={(e) => void allowMcpTool(m, tool.name, e.target.checked)} /><span><strong className="text-white">{tool.name}</strong><span className="block text-jx-muted">{tool.description || "No description"}</span></span></label>)}</div></div>}
               </Card>
             ))}

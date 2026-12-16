@@ -155,7 +155,7 @@ export default function MonitorsPage() {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Name (e.g. Company site)"
-              className="min-w-40 flex-1 rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-cyan-500/60"
+              className="min-w-40 flex-1 rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-zinc-500/60"
               aria-label="Monitor name"
             />
             <input
@@ -163,7 +163,7 @@ export default function MonitorsPage() {
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://example.com"
-              className="min-w-56 flex-[2] rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-cyan-500/60"
+              className="min-w-56 flex-[2] rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-zinc-500/60"
               aria-label="URL"
             />
             <select
@@ -247,7 +247,7 @@ export default function MonitorsPage() {
                 <span>har {m.interval_minutes} min</span>
               </div>
               {m.last_error ? (
-                <div className="mt-2 rounded-lg border border-red-500/30 bg-red-500/5 p-2 text-xs text-red-300">
+                <div className="mt-2 rounded-lg border border-zinc-500/30 bg-zinc-500/5 p-2 text-xs text-zinc-300">
                   {m.last_error}
                 </div>
               ) : null}
@@ -273,7 +273,7 @@ export default function MonitorsPage() {
                           />
                           {c.http_status !== null ? <span>HTTP {c.http_status}</span> : null}
                           {c.latency_ms !== null ? <span>{c.latency_ms}ms</span> : null}
-                          {c.error ? <span className="text-red-300">{c.error}</span> : null}
+                          {c.error ? <span className="text-zinc-300">{c.error}</span> : null}
                         </li>
                       ))}
                     </ul>

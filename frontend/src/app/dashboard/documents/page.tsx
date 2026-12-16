@@ -150,7 +150,7 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
                 ref={fileRef}
                 type="file"
                 required
-                className="block w-full text-sm text-jx-muted file:mr-3 file:rounded-lg file:border-0 file:bg-cyan-500/20 file:px-3 file:py-1.5 file:text-cyan-300"
+                className="block w-full text-sm text-jx-muted file:mr-3 file:rounded-lg file:border-0 file:bg-zinc-500/20 file:px-3 file:py-1.5 file:text-zinc-300"
                 aria-label="Choose file"
               />
             </div>
@@ -176,12 +176,12 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
               {busy ? "Scanning…" : "Upload & scan"}
             </Button>
           </form>
-          {note && <p className="mt-2 text-sm text-emerald-300">{note}</p>}
+          {note && <p className="mt-2 text-sm text-zinc-300">{note}</p>}
         </Card>
       )}
 
       {error && (
-        <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+        <div role="alert" className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
           {error}
         </div>
       )}
@@ -219,7 +219,7 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
                 <span className="flex gap-2">
                   <a
                     href={`${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1"}/documents/${d.id}/download`}
-                    className="text-cyan-400 hover:text-cyan-300"
+                    className="text-zinc-400 hover:text-zinc-300"
                     onClick={async (e) => {
                       // attach bearer token via fetch instead of raw link
                       e.preventDefault();
@@ -246,7 +246,7 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
                   {canDelete && (
                     <button
                       onClick={() => void remove(d.id)}
-                      className="text-red-400 hover:text-red-300"
+                      className="text-zinc-400 hover:text-zinc-300"
                     >
                       Delete
                     </button>
@@ -329,7 +329,7 @@ function MeetingsTab({ canCreate }: { canCreate: boolean }) {
       {canCreate && (
         <Card className="mb-5">
           <form onSubmit={create} className="space-y-3">
-            {error && <div className="text-sm text-red-300">{error}</div>}
+            {error && <div className="text-sm text-zinc-300">{error}</div>}
             <Input
               label="Meeting title"
               required
@@ -359,8 +359,8 @@ function MeetingsTab({ canCreate }: { canCreate: boolean }) {
           </form>
 
           {result && (
-            <div className="mt-4 rounded-lg border border-cyan-400/30 bg-cyan-400/5 p-4">
-              <div className="mb-2 text-sm font-bold text-cyan-300">
+            <div className="mt-4 rounded-lg border border-zinc-400/30 bg-zinc-400/5 p-4">
+              <div className="mb-2 text-sm font-bold text-zinc-300">
                 Summary — {result.title}
               </div>
               <p className="text-sm text-jx-text">{result.summary ?? "No summary."}</p>

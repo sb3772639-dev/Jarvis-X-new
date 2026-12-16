@@ -136,7 +136,7 @@ export function StatCard({
   accent?: boolean;
 }) {
   return (
-    <div className={`jx-card p-4 ${accent ? "ring-1 ring-cyan-400/40" : ""}`}>
+    <div className={`jx-card p-4 ${accent ? "ring-1 ring-zinc-400/40" : ""}`}>
       <div className="text-xs font-semibold uppercase tracking-wider text-jx-muted">
         {label}
       </div>
@@ -179,7 +179,7 @@ export function Spinner({ label = "Loading" }: { label?: string }) {
       aria-live="polite"
     >
       <span
-        className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-cyan-400 border-t-transparent"
+        className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-zinc-400 border-t-transparent"
         aria-hidden
       />
       {label}…
@@ -192,7 +192,7 @@ export function ErrorNote({ message }: { message: string }) {
   return (
     <div
       role="alert"
-      className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200"
+      className="rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200"
     >
       {message}
     </div>
@@ -204,7 +204,7 @@ export function SuccessNote({ message }: { message: string }) {
   return (
     <div
       role="status"
-      className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-200"
+      className="rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200"
     >
       {message}
     </div>

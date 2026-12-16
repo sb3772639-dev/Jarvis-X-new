@@ -230,7 +230,7 @@ export default function ChatPage() {
                   <button
                     key={s}
                     onClick={() => void send(s)}
-                    className="rounded-full border border-jx-line px-3.5 py-1.5 text-xs text-jx-muted transition hover:border-cyan-400/60 hover:text-cyan-300"
+                    className="rounded-full border border-jx-line px-3.5 py-1.5 text-xs text-jx-muted transition hover:border-zinc-400/60 hover:text-zinc-300"
                   >
                     {s}
                   </button>
@@ -247,7 +247,7 @@ export default function ChatPage() {
               <div
                 className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                   m.role === "user"
-                    ? "bg-gradient-to-br from-cyan-500/25 to-indigo-500/25 text-white ring-1 ring-cyan-400/30"
+                    ? "bg-gradient-to-br from-zinc-500/25 to-zinc-500/25 text-white ring-1 ring-zinc-400/30"
                     : "bg-jx-panel-2 text-jx-text ring-1 ring-jx-line"
                 }`}
               >
@@ -267,7 +267,7 @@ export default function ChatPage() {
                             setSpeakingIdx(i);
                           }
                         }}
-                        className="rounded-full border border-jx-line px-2.5 py-0.5 text-[11px] text-jx-muted transition hover:border-cyan-400/60 hover:text-cyan-300"
+                        className="rounded-full border border-jx-line px-2.5 py-0.5 text-[11px] text-jx-muted transition hover:border-zinc-400/60 hover:text-zinc-300"
                         aria-label={speakingIdx === i ? "Stop reading aloud" : "Read aloud"}
                       >
                         {speakingIdx === i ? "◼ Stop" : "🔊 Sunen"}
@@ -281,7 +281,7 @@ export default function ChatPage() {
                     )}
                     {m.stream_note && (
                       <span
-                        className="text-[11px] text-amber-200/90"
+                        className="text-[11px] text-zinc-200/90"
                         title="Native stream fail hua; backend ne reply non-streamed bheja"
                       >
                         ⚠ {m.stream_note}
@@ -297,7 +297,7 @@ export default function ChatPage() {
                 )}
 
                 {m.guard && m.guard.findings.length > 0 && (
-                  <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/8 px-3 py-2 text-xs text-amber-200">
+                  <div className="mt-2 rounded-lg border border-zinc-500/30 bg-zinc-500/8 px-3 py-2 text-xs text-zinc-200">
                     <strong>Security guard:</strong>{" "}
                     {m.guard.findings.join("; ")} (risk {m.guard.risk_score})
                   </div>
@@ -321,7 +321,7 @@ export default function ChatPage() {
         {/* Composer */}
         <div className="border-t border-jx-line p-3 sm:p-4">
           {error && (
-            <div role="alert" className="mb-2 text-sm text-red-300">
+            <div role="alert" className="mb-2 text-sm text-zinc-300">
               {error}
             </div>
           )}
@@ -332,7 +332,7 @@ export default function ChatPage() {
                 value={voiceLang}
                 onChange={(e) => setVoiceLang(e.target.value)}
                 disabled={dictation.listening}
-                className="rounded-md border border-jx-line bg-jx-panel-2 px-2 py-1 text-[11px] text-jx-text outline-none focus:border-cyan-400/60"
+                className="rounded-md border border-jx-line bg-jx-panel-2 px-2 py-1 text-[11px] text-jx-text outline-none focus:border-zinc-400/60"
               >
                 {SPEECH_LANGS.map((l) => (
                   <option key={l.code} value={l.code} title={l.hint}>
@@ -349,7 +349,7 @@ export default function ChatPage() {
           </div>
 
           {dictation.error && (
-            <div role="alert" className="mb-2 text-sm text-amber-300">
+            <div role="alert" className="mb-2 text-sm text-zinc-300">
               {dictation.error}
             </div>
           )}
@@ -386,8 +386,8 @@ export default function ChatPage() {
                 title={dictation.listening ? "Stop & send" : "Bol kar kaam karwayen"}
                 className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition ${
                   dictation.listening
-                    ? "border-red-400/70 bg-red-500/20 text-red-200 animate-pulse"
-                    : "border-jx-line bg-jx-panel-2 text-jx-muted hover:border-cyan-400/60 hover:text-cyan-300"
+                    ? "border-zinc-400/70 bg-zinc-500/20 text-zinc-200 animate-pulse"
+                    : "border-jx-line bg-jx-panel-2 text-jx-muted hover:border-zinc-400/60 hover:text-zinc-300"
                 }`}
               >
                 {dictation.listening ? "◼" : "🎤"}

@@ -127,7 +127,7 @@ export default function SecurityPage() {
       />
 
       {error && (
-        <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+        <div role="alert" className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
           {error}
         </div>
       )}
@@ -161,14 +161,14 @@ export default function SecurityPage() {
           </div>
 
           {posture.recommendations.length > 0 && (
-            <Card className="mb-5 border-amber-500/30">
-              <h2 className="mb-2 text-sm font-bold uppercase tracking-wider text-amber-300">
+            <Card className="mb-5 border-zinc-500/30">
+              <h2 className="mb-2 text-sm font-bold uppercase tracking-wider text-zinc-300">
                 Recommendations
               </h2>
               <ul className="space-y-1.5 text-sm text-jx-text">
                 {posture.recommendations.map((r, i) => (
                   <li key={i} className="flex gap-2">
-                    <span className="text-amber-400">▸</span>
+                    <span className="text-zinc-400">▸</span>
                     {r}
                   </li>
                 ))}
@@ -200,7 +200,7 @@ export default function SecurityPage() {
                 Add this secret to your authenticator app (Google Authenticator,
                 Authy, 1Password…):
               </p>
-              <code className="block break-all rounded-lg bg-black/40 p-3 font-mono text-sm text-cyan-300">
+              <code className="block break-all rounded-lg bg-black/40 p-3 font-mono text-sm text-zinc-300">
                 {mfaSetup.secret}
               </code>
               {mfaSetup.uri && (
@@ -208,7 +208,7 @@ export default function SecurityPage() {
                   href={mfaSetup.uri}
                   target="_blank"
                   rel="noreferrer"
-                  className="text-xs text-cyan-400 hover:underline"
+                  className="text-xs text-zinc-400 hover:underline"
                 >
                   Or open the provisioning URI directly →
                 </a>
@@ -237,7 +237,7 @@ export default function SecurityPage() {
               <Button onClick={() => void startMfa()}>Set up MFA</Button>
             </div>
           )}
-          {mfaMsg && <p className="mt-2 text-sm text-cyan-300">{mfaMsg}</p>}
+          {mfaMsg && <p className="mt-2 text-sm text-zinc-300">{mfaMsg}</p>}
         </Card>
 
         {/* Emergency stop status */}
@@ -254,7 +254,7 @@ export default function SecurityPage() {
             <p className="text-sm text-jx-muted">
               The kill switch immediately halts all autonomous agent execution
               organization-wide. Toggle it from{" "}
-              <a href="/dashboard/agents" className="text-cyan-400 hover:underline">
+              <a href="/dashboard/agents" className="text-zinc-400 hover:underline">
                 Agents & Runs
               </a>
               .
@@ -317,7 +317,7 @@ export default function SecurityPage() {
                     {fmtDateTime(l.created_at)}
                   </td>
                   <td>
-                    <span className="font-mono text-xs text-cyan-300">
+                    <span className="font-mono text-xs text-zinc-300">
                       {l.action}
                     </span>
                   </td>

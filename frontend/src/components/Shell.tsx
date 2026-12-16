@@ -103,7 +103,7 @@ export default function Shell({ children }: { children: ReactNode }) {
                     aria-current={active ? "page" : undefined}
                     className={`mb-0.5 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${
                       active
-                        ? "bg-cyan-400/12 font-semibold text-cyan-300 ring-1 ring-cyan-400/30"
+                        ? "bg-zinc-400/12 font-semibold text-zinc-300 ring-1 ring-zinc-400/30"
                         : "text-jx-muted hover:bg-white/5 hover:text-white"
                     }`}
                   >
@@ -179,7 +179,7 @@ export default function Shell({ children }: { children: ReactNode }) {
               aria-expanded={menu}
               aria-haspopup="menu"
             >
-              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-cyan-400 to-indigo-500 text-[11px] font-black text-black">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-zinc-400 to-zinc-500 text-[11px] font-black text-black">
                 {me.user.full_name.charAt(0).toUpperCase()}
               </span>
               <span className="hidden sm:inline">{me.user.full_name}</span>
@@ -200,7 +200,7 @@ export default function Shell({ children }: { children: ReactNode }) {
                 </Link>
                 <button
                   role="menuitem"
-                  className="block w-full rounded-lg px-3 py-2 text-left text-sm text-red-300 hover:bg-red-500/10"
+                  className="block w-full rounded-lg px-3 py-2 text-left text-sm text-zinc-300 hover:bg-zinc-500/10"
                   onClick={() => void logout()}
                 >
                   ⇥ Sign out

@@ -344,7 +344,7 @@ export default function DropshipPage() {
             onClick={() => setTab(t)}
             className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
               tab === t
-                ? "bg-cyan-500/20 text-cyan-300"
+                ? "bg-zinc-500/20 text-zinc-300"
                 : "text-jx-muted hover:text-white"
             }`}
           >
@@ -457,7 +457,7 @@ export default function DropshipPage() {
               {margin ? (
                 <span
                   className={`text-sm font-semibold ${
-                    margin.meets_50_target ? "text-emerald-300" : "text-amber-300"
+                    margin.meets_50_target ? "text-zinc-300" : "text-zinc-300"
                   }`}
                 >
                   Profit {fmtMoney(margin.profit_usd)} ({margin.margin_pct}%)
@@ -500,7 +500,7 @@ export default function DropshipPage() {
                       <td className="py-2">{p.title}</td>
                       <td>{fmtMoney(p.unit_cost_usd + p.shipping_usd)}</td>
                       <td>{fmtMoney(p.selling_price_usd)}</td>
-                      <td className="text-emerald-300">
+                      <td className="text-zinc-300">
                         {fmtMoney(p.profit_usd)}
                       </td>
                       <td>{p.margin_pct}%</td>
@@ -686,7 +686,7 @@ export default function DropshipPage() {
                       <td>
                         <Badge status={o.status} />
                         {o.fulfillment_confirmed ? (
-                          <span className="ml-1 text-xs text-emerald-300">
+                          <span className="ml-1 text-xs text-zinc-300">
                             confirmed
                           </span>
                         ) : null}
@@ -777,7 +777,7 @@ export default function DropshipPage() {
                 Connected: {status.shopify.store_domain}
               </p>
             ) : (
-              <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-sm text-amber-200">
+              <div className="mt-2 rounded-lg border border-zinc-500/30 bg-zinc-500/5 p-3 text-sm text-zinc-200">
                 {status?.shopify.hint}
               </div>
             )}

@@ -121,7 +121,7 @@ function LoginForm() {
           {!mfa && (
             <p className="text-center text-sm text-jx-muted">
               New company?{" "}
-              <Link href="/register" className="font-semibold text-cyan-400 hover:underline">
+              <Link href="/register" className="font-semibold text-zinc-400 hover:underline">
                 Create your workspace
               </Link>
             </p>

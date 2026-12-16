@@ -51,7 +51,7 @@ function ProductForm({ onCreated }: { onCreated: () => void }) {
         }
       }}
     >
-      {err && <div className="text-sm text-red-300">{err}</div>}
+      {err && <div className="text-sm text-zinc-300">{err}</div>}
       <Input label="SKU" required value={form.sku}
         onChange={(e) => setForm({ ...form, sku: e.target.value })} />
       <Input label="Name" required value={form.name}
@@ -96,7 +96,7 @@ export default function InventoryPage() {
       <span className="text-sm text-jx-muted">{fmtMoney(r.unit_price, r.currency)}</span>
     )},
     { key: "qty", header: "Stock", render: (r) => (
-      <span className={`font-semibold ${r.low_stock ? "text-amber-300" : "text-white"}`}>
+      <span className={`font-semibold ${r.low_stock ? "text-zinc-300" : "text-white"}`}>
         {r.quantity}
         <span className="ml-1 text-xs font-normal text-jx-muted">
           / min {r.reorder_level}
@@ -145,7 +145,7 @@ export default function InventoryPage() {
         rowActions={(r) =>
           canManage ? (
             <button
-              className="text-xs text-cyan-400 hover:text-cyan-300"
+              className="text-xs text-zinc-400 hover:text-zinc-300"
               onClick={() => {
                 setAdjust(r);
                 setDelta(r.quantity <= r.reorder_level ? 10 : 1);
@@ -168,7 +168,7 @@ export default function InventoryPage() {
             Current quantity:{" "}
             <strong className="text-white">{adjust?.quantity}</strong>
           </p>
-          {err && <div className="text-sm text-red-300">{err}</div>}
+          {err && <div className="text-sm text-zinc-300">{err}</div>}
           <Input
             label="Change by (+ in / − out)"
             type="number"

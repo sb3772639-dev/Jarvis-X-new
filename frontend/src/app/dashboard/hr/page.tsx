@@ -181,7 +181,7 @@ function LeaveTab({ canCreate, canDecide }: { canCreate: boolean; canDecide: boo
         canDecide && r.status === "pending" ? (
           <span className="space-x-2">
             <button
-              className="text-xs text-emerald-400 hover:text-emerald-300"
+              className="text-xs text-zinc-400 hover:text-zinc-300"
               onClick={async () => {
                 await api(`/hr/leave/${r.id}/decide`, {
                   method: "POST", json: { decision: "approved" },
@@ -192,7 +192,7 @@ function LeaveTab({ canCreate, canDecide }: { canCreate: boolean; canDecide: boo
               Approve
             </button>
             <button
-              className="text-xs text-red-400 hover:text-red-300"
+              className="text-xs text-zinc-400 hover:text-zinc-300"
               onClick={async () => {
                 await api(`/hr/leave/${r.id}/decide`, {
                   method: "POST", json: { decision: "rejected" },

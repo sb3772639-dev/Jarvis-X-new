@@ -73,7 +73,7 @@ export default function HomePage() {
         </nav>
 
         <div className="mx-auto max-w-6xl px-5 pb-16 pt-14 text-center sm:pt-20">
-          <div className="mx-auto mb-5 inline-flex items-center gap-2 rounded-full border border-cyan-400/30 bg-cyan-400/8 px-4 py-1.5 text-xs font-semibold text-cyan-300">
+          <div className="mx-auto mb-5 inline-flex items-center gap-2 rounded-full border border-zinc-400/30 bg-zinc-400/8 px-4 py-1.5 text-xs font-semibold text-zinc-300">
             <span className="jx-dot jx-dot-live" aria-hidden />
             Multi-tenant AI operating platform for companies
           </div>
@@ -106,29 +106,29 @@ export default function HomePage() {
           {/* Terminal-style demo */}
           <div className="jx-glass mx-auto mt-12 max-w-3xl overflow-hidden rounded-xl text-left">
             <div className="flex items-center gap-1.5 border-b border-jx-line px-4 py-2.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-red-400/70" />
-              <span className="h-2.5 w-2.5 rounded-full bg-amber-400/70" />
-              <span className="h-2.5 w-2.5 rounded-full bg-emerald-400/70" />
+              <span className="h-2.5 w-2.5 rounded-full bg-zinc-400/70" />
+              <span className="h-2.5 w-2.5 rounded-full bg-zinc-400/70" />
+              <span className="h-2.5 w-2.5 rounded-full bg-zinc-400/70" />
               <span className="ml-2 text-[11px] text-jx-muted">
                 jarvis — company command center
               </span>
             </div>
             <div className="space-y-2 p-4 font-mono text-[13px]">
               <div>
-                <span className="text-emerald-400">you ›</span>{" "}
+                <span className="text-zinc-400">you ›</span>{" "}
                 <span className="text-jx-text">
                   meri company ki outstanding invoices batao
                 </span>
               </div>
               <div>
-                <span className="text-cyan-400">jarvis ›</span>{" "}
+                <span className="text-zinc-400">jarvis ›</span>{" "}
                 <span className="text-jx-muted">
                   3 invoices overdue, total $4,820. Highest: INV-2026-00012
                   ($2,100). Shall I draft a reminder email? (approval required)
                 </span>
               </div>
               <div>
-                <span className="text-amber-400">guard ›</span>{" "}
+                <span className="text-zinc-400">guard ›</span>{" "}
                 <span className="text-jx-muted">
                   send_email → waiting for human approval ⚖
                 </span>
@@ -151,7 +151,7 @@ export default function HomePage() {
         <div className="mt-10 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {FEATURES.map((f) => (
             <div key={f.title} className="jx-card p-5">
-              <div className="text-2xl text-cyan-400" aria-hidden>
+              <div className="text-2xl text-zinc-400" aria-hidden>
                 {f.icon}
               </div>
               <h3 className="mt-3 font-bold text-white">{f.title}</h3>
@@ -236,9 +236,9 @@ export default function HomePage() {
             JARVIS X Enterprise © <Year />
           </div>
           <div className="flex gap-5">
-            <a href="#features" className="hover:text-cyan-300">Features</a>
-            <a href="#pricing" className="hover:text-cyan-300">Pricing</a>
-            <Link href="/login" className="hover:text-cyan-300">Sign in</Link>
+            <a href="#features" className="hover:text-zinc-300">Features</a>
+            <a href="#pricing" className="hover:text-zinc-300">Pricing</a>
+            <Link href="/login" className="hover:text-zinc-300">Sign in</Link>
           </div>
         </div>
       </footer>

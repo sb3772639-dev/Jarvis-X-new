@@ -197,7 +197,7 @@ export default function JobsPage() {
         subtitle="Apni jobs track karo — paste karo, AI se CV match score karwao, status lagao. (Spec Part 10)"
       />
 
-      <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200">
+      <div className="rounded-lg border border-zinc-500/40 bg-zinc-500/10 p-4 text-sm text-zinc-200">
         <b>⚠ BLOCKED (honest):</b> LinkedIn ki koi free official job-search
         API nahi hai, aur platform ToS ke khilaf auto-search/auto-apply
         automation nahi ki jayegi. Isliye:{" "}
@@ -276,7 +276,7 @@ export default function JobsPage() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-cyan-300">
+                      <span className="font-semibold text-zinc-300">
                         {j.title}
                       </span>
                       {j.company ? (
@@ -293,7 +293,7 @@ export default function JobsPage() {
                           href={j.url}
                           target="_blank"
                           rel="noreferrer"
-                          className="text-cyan-400 underline"
+                          className="text-zinc-400 underline"
                         >
                           posting ↗
                         </a>
@@ -307,7 +307,7 @@ export default function JobsPage() {
                     </div>
                     {j.match_score !== null ? (
                       <div className="mt-2 rounded bg-white/5 p-2 text-xs">
-                        <span className="font-bold text-emerald-400">
+                        <span className="font-bold text-zinc-400">
                           AI match {j.match_score}/100
                         </span>
                         <span className="text-jx-muted"> — {j.match_notes}</span>

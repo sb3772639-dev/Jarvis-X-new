@@ -251,7 +251,7 @@ export default function OutreachPage() {
       {error && (
         <div
           role="alert"
-          className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200"
+          className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200"
         >
           {error}
         </div>
@@ -259,12 +259,12 @@ export default function OutreachPage() {
       {notice && (
         <div
           role="status"
-          className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-100"
+          className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-100"
         >
           <span>{notice}</span>
           <button
             type="button"
-            className="text-emerald-200/70 hover:text-white"
+            className="text-zinc-200/70 hover:text-white"
             onClick={() => setNotice("")}
             aria-label="Dismiss"
           >
@@ -329,7 +329,7 @@ export default function OutreachPage() {
               )}
             </div>
           </div>
-          <p className="mt-3 text-xs text-amber-200/80">
+          <p className="mt-3 text-xs text-zinc-200/80">
             ⚠ Keys ke bagair search honest &quot;not_configured&quot deta hai —
             hum kabhi bane-banaye fake leads nahi dikhate.
           </p>
@@ -394,7 +394,7 @@ export default function OutreachPage() {
                       type="checkbox"
                       checked={picked.includes(i)}
                       onChange={() => togglePick(i)}
-                      className="mt-1 accent-indigo-500"
+                      className="mt-1 accent-zinc-500"
                     />
                     <div className="min-w-0 flex-1 text-sm">
                       <div className="flex flex-wrap items-center gap-2">
@@ -480,7 +480,7 @@ export default function OutreachPage() {
               )}
 
               {draft && (
-                <div className="rounded-lg border border-indigo-400/40 bg-indigo-500/10 p-3">
+                <div className="rounded-lg border border-zinc-400/40 bg-zinc-500/10 p-3">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-white">
                       Draft → {draft.to || "email nahi"}

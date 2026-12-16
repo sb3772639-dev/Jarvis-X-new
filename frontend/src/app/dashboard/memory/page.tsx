@@ -184,7 +184,7 @@ export default function MemoryPage() {
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-sm font-semibold text-cyan-300">
+                    <span className="font-mono text-sm font-semibold text-zinc-300">
                       {m.key}
                     </span>
                     <Badge status="info" label={m.kind} />

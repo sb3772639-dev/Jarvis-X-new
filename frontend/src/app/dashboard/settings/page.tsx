@@ -240,7 +240,7 @@ export default function SettingsPage() {
                     key={m}
                     className={`rounded-lg border p-2.5 ${
                       active
-                        ? "border-cyan-400/50 bg-cyan-400/5"
+                        ? "border-zinc-400/50 bg-zinc-400/5"
                         : "border-white/10"
                     }`}
                   >
@@ -348,8 +348,8 @@ export default function SettingsPage() {
                 Issue pairing token
               </Button>
             ) : (
-              <div className="mt-3 rounded-lg border border-cyan-400/40 bg-cyan-400/8 p-3 text-xs">
-                <div className="font-semibold text-cyan-300">
+              <div className="mt-3 rounded-lg border border-zinc-400/40 bg-zinc-400/8 p-3 text-xs">
+                <div className="font-semibold text-zinc-300">
                   Pairing token (valid {desktopToken.expires_in_days} days) —
                   shown once
                 </div>

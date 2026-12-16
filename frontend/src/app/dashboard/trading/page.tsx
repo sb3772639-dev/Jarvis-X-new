@@ -424,7 +424,7 @@ export default function TradingPage() {
               onClick={() => setTab(t)}
               className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
                 tab === t
-                  ? "bg-cyan-500/20 text-cyan-300"
+                  ? "bg-zinc-500/20 text-zinc-300"
                   : "text-jx-muted hover:text-white"
               }`}
             >
@@ -438,10 +438,10 @@ export default function TradingPage() {
       {notice ? <SuccessNote message={notice} /> : null}
 
       {status?.halted ? (
-        <div className="jx-card border-red-500/40 p-4">
+        <div className="jx-card border-zinc-500/40 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="font-bold text-red-300">
+              <div className="font-bold text-zinc-300">
                 🛑 Risk halt active
               </div>
               <div className="text-sm text-jx-muted">
@@ -501,7 +501,7 @@ export default function TradingPage() {
             </div>
             <p className="text-sm text-jx-muted">{status?.live_status}</p>
             {status?.broker_hint ? (
-              <p className="mt-1 text-xs text-amber-300/90">
+              <p className="mt-1 text-xs text-zinc-300/90">
                 {status.broker_hint}
               </p>
             ) : null}
@@ -633,8 +633,8 @@ export default function TradingPage() {
                       <td
                         className={
                           (p.realized_pnl_usd ?? 0) >= 0
-                            ? "text-emerald-300"
-                            : "text-red-300"
+                            ? "text-zinc-300"
+                            : "text-zinc-300"
                         }
                       >
                         {p.realized_pnl_usd !== null
@@ -745,9 +745,9 @@ export default function TradingPage() {
               <div className="mt-2">
                 Halt:{" "}
                 {risk.halted ? (
-                  <span className="text-red-300">{risk.halt_reason}</span>
+                  <span className="text-zinc-300">{risk.halt_reason}</span>
                 ) : (
-                  <span className="text-emerald-300">clear</span>
+                  <span className="text-zinc-300">clear</span>
                 )}
               </div>
             </div>
@@ -1030,7 +1030,7 @@ export default function TradingPage() {
                         <Badge status={o.status} />
                       </td>
                       <td>{o.filled_price ?? "—"}</td>
-                      <td className="max-w-[320px] truncate text-xs text-red-300/90">
+                      <td className="max-w-[320px] truncate text-xs text-zinc-300/90">
                         {o.rejection_reason ?? ""}
                       </td>
                       <td className="text-right">
@@ -1169,7 +1169,7 @@ function Sparkline({ values }: { values: number[] }) {
         points={pts}
         fill="none"
         stroke="currentColor"
-        className="text-cyan-400"
+        className="text-zinc-400"
         strokeWidth="2"
       />
     </svg>

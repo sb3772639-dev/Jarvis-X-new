@@ -96,7 +96,7 @@ export default function FinancePage() {
       />
 
       {error && (
-        <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+        <div role="alert" className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
           {error}
         </div>
       )}
@@ -154,7 +154,7 @@ function InvoicesTab({ canManage }: { canManage: boolean }) {
 
   const columns: Column<Invoice>[] = [
     { key: "number", header: "Number", render: (r) => (
-      <span className="font-mono text-xs text-cyan-300">{r.number}</span>
+      <span className="font-mono text-xs text-zinc-300">{r.number}</span>
     )},
     { key: "customer", header: "Customer", render: (r) => (
       <span className="text-sm text-white">{r.customer_name ?? "—"}</span>
@@ -186,7 +186,7 @@ function InvoicesTab({ canManage }: { canManage: boolean }) {
       rowActions={(r) =>
         canManage && r.status !== "paid" && r.status !== "cancelled" ? (
           <button
-            className="text-xs text-emerald-400 hover:text-emerald-300"
+            className="text-xs text-zinc-400 hover:text-zinc-300"
             onClick={async () => {
               try {
                 await api(`/finance/invoices/${r.id}`, {
@@ -288,7 +288,7 @@ function InvoicesTab({ canManage }: { canManage: boolean }) {
             </div>
             <button
               type="button"
-              className="mt-2 text-xs text-cyan-400 hover:text-cyan-300"
+              className="mt-2 text-xs text-zinc-400 hover:text-zinc-300"
               onClick={() =>
                 setForm({
                   ...form,
@@ -348,7 +348,7 @@ function QuotationsTab({ canManage }: { canManage: boolean }) {
 
   const columns: Column<Quotation>[] = [
     { key: "number", header: "Number", render: (r) => (
-      <span className="font-mono text-xs text-cyan-300">{r.number}</span>
+      <span className="font-mono text-xs text-zinc-300">{r.number}</span>
     )},
     { key: "customer", header: "Customer", render: (r) => (
       <span className="text-sm text-white">{r.customer_name ?? "—"}</span>

@@ -97,7 +97,7 @@ function LeadsTab({ canManage }: { canManage: boolean }) {
       rowActions={(r) =>
         canManage && r.status !== "converted" ? (
           <button
-            className="text-xs text-cyan-400 hover:text-cyan-300"
+            className="text-xs text-zinc-400 hover:text-zinc-300"
             onClick={async () => {
               try {
                 await api(`/crm/leads/${r.id}/convert`, { method: "POST" });
@@ -125,7 +125,7 @@ function LeadsTab({ canManage }: { canManage: boolean }) {
             }
           }}
         >
-          {err && <div className="text-sm text-red-300">{err}</div>}
+          {err && <div className="text-sm text-zinc-300">{err}</div>}
           <Input label="Name" required value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })} />
           <Input label="Company" value={form.company}

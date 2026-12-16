@@ -161,14 +161,14 @@ export default function AgentsPage() {
       />
 
       {stop.active && (
-        <div role="alert" className="mb-4 rounded-xl border border-red-500/50 bg-red-500/10 px-4 py-3 text-sm font-semibold text-red-200">
+        <div role="alert" className="mb-4 rounded-xl border border-zinc-500/50 bg-zinc-500/10 px-4 py-3 text-sm font-semibold text-zinc-200">
           🛑 Emergency stop ACTIVE — {stop.reason ?? "no reason given"}. All agent
           runs are halted until you resume.
         </div>
       )}
 
       {error && (
-        <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+        <div role="alert" className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
           {error}
         </div>
       )}
@@ -224,7 +224,7 @@ export default function AgentsPage() {
                 {busy ? "Running…" : "▶ Run agent"}
               </Button>
               {stop.active && (
-                <span className="text-xs text-red-300">
+                <span className="text-xs text-zinc-300">
                   Blocked by emergency stop
                 </span>
               )}
@@ -250,7 +250,7 @@ export default function AgentsPage() {
                 <button
                   key={r.id}
                   onClick={() => void viewRun(r.id)}
-                  className="jx-card block w-full p-3.5 text-left transition hover:border-cyan-400/50"
+                  className="jx-card block w-full p-3.5 text-left transition hover:border-zinc-400/50"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="truncate text-sm font-medium text-white">
@@ -259,7 +259,7 @@ export default function AgentsPage() {
                     <Badge status={r.status} />
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-jx-muted">
-                    <span className="font-semibold text-cyan-400">{r.agent}</span>
+                    <span className="font-semibold text-zinc-400">{r.agent}</span>
                     <span>· {r.steps_count} steps</span>
                     <span>· {fmtDateTime(r.started_at)}</span>
                   </div>
@@ -284,7 +284,7 @@ export default function AgentsPage() {
                 <Badge status={detail.status} />
               </div>
               {detail.error && (
-                <div className="mb-2 text-sm text-red-300">{detail.error}</div>
+                <div className="mb-2 text-sm text-zinc-300">{detail.error}</div>
               )}
               <ol className="space-y-2">
                 {(detail.steps ?? []).map((s) => (
@@ -293,7 +293,7 @@ export default function AgentsPage() {
                     className="rounded-lg border border-jx-line bg-black/20 p-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs text-cyan-400">
+                      <span className="font-mono text-xs text-zinc-400">
                         {s.step}. {s.tool}
                       </span>
                       <Badge status={s.status === "ok" ? "completed" : s.status} />
@@ -329,7 +329,7 @@ export default function AgentsPage() {
                     {s.tools.slice(0, 4).map((t) => (
                       <span
                         key={t}
-                        className="rounded bg-cyan-500/10 px-1.5 py-0.5 text-[10px] text-cyan-300"
+                        className="rounded bg-zinc-500/10 px-1.5 py-0.5 text-[10px] text-zinc-300"
                       >
                         {t}
                       </span>

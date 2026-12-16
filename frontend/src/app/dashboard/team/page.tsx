@@ -150,14 +150,14 @@ export default function TeamPage() {
       />
 
       {error && (
-        <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+        <div role="alert" className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
           {error}
         </div>
       )}
 
       {inviteResult && (
-        <div className="mb-4 rounded-xl border border-cyan-400/40 bg-cyan-400/8 p-4 text-sm">
-          <div className="font-semibold text-cyan-300">
+        <div className="mb-4 rounded-xl border border-zinc-400/40 bg-zinc-400/8 p-4 text-sm">
+          <div className="font-semibold text-zinc-300">
             Invitation created ({inviteResult.delivery === "email_queued"
               ? "email queued"
               : "copy the link manually"})
@@ -237,7 +237,7 @@ export default function TeamPage() {
                     m.user_id !== me?.user.id && (
                       <button
                         onClick={() => void removeMember(m)}
-                        className="text-xs text-red-400 hover:text-red-300"
+                        className="text-xs text-zinc-400 hover:text-zinc-300"
                       >
                         Remove
                       </button>
@@ -278,7 +278,7 @@ export default function TeamPage() {
               ) : (
                 <button
                   onClick={() => void revokeSession(s.id)}
-                  className="text-xs text-red-400 hover:text-red-300"
+                  className="text-xs text-zinc-400 hover:text-zinc-300"
                 >
                   Revoke
                 </button>

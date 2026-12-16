@@ -230,7 +230,7 @@ export default function WorkflowsPage() {
       />
 
       {error && (
-        <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+        <div role="alert" className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
           {error}
         </div>
       )}
@@ -238,12 +238,12 @@ export default function WorkflowsPage() {
       {notice && (
         <div
           role="status"
-          className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-100"
+          className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-100"
         >
           <span>{notice}</span>
           <button
             type="button"
-            className="text-emerald-200/70 hover:text-white"
+            className="text-zinc-200/70 hover:text-white"
             onClick={() => setNotice("")}
             aria-label="Dismiss"
           >

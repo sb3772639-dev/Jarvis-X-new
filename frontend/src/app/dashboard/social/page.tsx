@@ -282,7 +282,7 @@ export default function SocialPage() {
       {error && (
         <div
           role="alert"
-          className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200"
+          className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200"
         >
           {error}
         </div>
@@ -290,12 +290,12 @@ export default function SocialPage() {
       {notice && (
         <div
           role="status"
-          className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-100"
+          className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-100"
         >
           <span>{notice}</span>
           <button
             type="button"
-            className="text-emerald-200/70 hover:text-white"
+            className="text-zinc-200/70 hover:text-white"
             onClick={() => setNotice("")}
             aria-label="Dismiss"
           >
@@ -327,7 +327,7 @@ export default function SocialPage() {
           ))}
         </div>
         {missing.length > 0 && (
-          <p className="mt-3 text-xs text-amber-200/80">
+          <p className="mt-3 text-xs text-zinc-200/80">
             ⚠ Credentials set hone tak post &quot;not_configured&quot rahega —
             hum kabhi fake &quot;published&quot; nahi dikhate. Approve karne par
             bhi asli jawab yehi aayega.
@@ -392,7 +392,7 @@ export default function SocialPage() {
                       type="checkbox"
                       checked={chosen.includes(p)}
                       onChange={() => togglePlatform(p)}
-                      className="accent-indigo-500"
+                      className="accent-zinc-500"
                     />
                     {PLATFORM_NAMES[p]}
                   </label>
@@ -489,7 +489,7 @@ export default function SocialPage() {
                       {post.caption}
                     </p>
                     {post.hashtags.length > 0 && (
-                      <p className="mt-1 text-sm text-indigo-300">
+                      <p className="mt-1 text-sm text-zinc-300">
                         {post.hashtags.map((h) => `#${h}`).join(" ")}
                       </p>
                     )}
@@ -508,7 +508,7 @@ export default function SocialPage() {
                                 href={r.url}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="text-indigo-300 underline"
+                                className="text-zinc-300 underline"
                               >
                                 open
                               </a>
@@ -521,7 +521,7 @@ export default function SocialPage() {
                       </div>
                     )}
                     {post.error && (
-                      <p className="mt-2 text-xs text-amber-200/90">{post.error}</p>
+                      <p className="mt-2 text-xs text-zinc-200/90">{post.error}</p>
                     )}
                     <p className="mt-2 text-xs text-jx-muted">
                       created {fmtDateTime(post.created_at)}

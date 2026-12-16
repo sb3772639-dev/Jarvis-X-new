@@ -105,7 +105,7 @@ export default function HealthPage() {
       </div>
 
       {error ? (
-        <div className="jx-card border-red-500/40 p-4 text-sm text-red-300">
+        <div className="jx-card border-zinc-500/40 p-4 text-sm text-zinc-300">
           Backend reachable nahi: {error}
         </div>
       ) : null}
@@ -199,7 +199,7 @@ export default function HealthPage() {
             health?.ai.provider === "gemini" &&
             health?.ai.gemini?.configured
           ) ? (
-            <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-200">
+            <p className="mt-3 rounded-lg border border-zinc-500/30 bg-zinc-500/5 p-2 text-xs text-zinc-200">
               Ollama band hai aur Gemini key nahi — AI chat degraded rahegi.{" "}
               <code>ollama serve</code> start karo ya GEMINI_API_KEY daalo.
             </p>

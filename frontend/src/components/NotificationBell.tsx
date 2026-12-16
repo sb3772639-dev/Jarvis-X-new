@@ -82,7 +82,7 @@ export default function NotificationBell() {
       >
         🔔
         {unread > 0 ? (
-          <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+          <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-zinc-500 px-1 text-[10px] font-bold text-white">
             {unread > 99 ? "99+" : unread}
           </span>
         ) : null}
@@ -95,7 +95,7 @@ export default function NotificationBell() {
             </span>
             {unread > 0 ? (
               <button
-                className="text-xs text-cyan-300 hover:underline"
+                className="text-xs text-zinc-300 hover:underline"
                 onClick={() => void markAll()}
               >
                 Mark all read
@@ -135,7 +135,7 @@ export default function NotificationBell() {
           <Link
             href="/dashboard/notifications"
             onClick={() => setOpen(false)}
-            className="mt-1 block rounded-lg px-2 py-1.5 text-center text-xs text-cyan-300 hover:bg-white/5"
+            className="mt-1 block rounded-lg px-2 py-1.5 text-center text-xs text-zinc-300 hover:bg-white/5"
           >
             View all →
           </Link>

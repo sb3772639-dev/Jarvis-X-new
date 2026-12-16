@@ -145,7 +145,7 @@ export default function TasksPage() {
       </div>
 
       {error && (
-        <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+        <div role="alert" className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
           {error}
         </div>
       )}
@@ -213,7 +213,7 @@ export default function TasksPage() {
                     {can("task.delete") && (
                       <button
                         onClick={() => void removeTask(t.id)}
-                        className="text-xs text-red-400 hover:text-red-300"
+                        className="text-xs text-zinc-400 hover:text-zinc-300"
                         aria-label={`Delete ${t.title}`}
                       >
                         Delete

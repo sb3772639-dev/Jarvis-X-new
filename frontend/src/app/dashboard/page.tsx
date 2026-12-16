@@ -81,7 +81,7 @@ export default function CommandCenter() {
       {data.emergency_stop && (
         <div
           role="alert"
-          className="mb-5 rounded-xl border border-red-500/50 bg-red-500/10 px-4 py-3 text-sm font-semibold text-red-200"
+          className="mb-5 rounded-xl border border-zinc-500/50 bg-zinc-500/10 px-4 py-3 text-sm font-semibold text-zinc-200"
         >
           🛑 Emergency stop is ACTIVE — all agent runs are halted.{" "}
           <Link href="/dashboard/security" className="underline">
@@ -91,11 +91,11 @@ export default function CommandCenter() {
       )}
 
       {/* Jarvis briefing — subah/afternoon/shaam ka one-line summary */}
-      <Card className="mb-5 overflow-hidden border border-cyan-400/30 bg-gradient-to-r from-cyan-500/10 via-transparent to-indigo-500/10">
+      <Card className="mb-5 overflow-hidden border border-zinc-400/30 bg-gradient-to-r from-zinc-500/10 via-transparent to-zinc-500/10">
         <div className="flex flex-wrap items-center gap-4">
           <img src="/jarvis.svg" alt="Jarvis" className="h-16 w-16 shrink-0" />
           <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-bold uppercase tracking-[0.2em] text-cyan-300">
+            <div className="text-[11px] font-bold uppercase tracking-[0.2em] text-zinc-300">
               🤖 Jarvis Briefing
             </div>
             <p className="mt-1 text-base font-semibold text-white">{salutation}</p>
@@ -148,7 +148,7 @@ export default function CommandCenter() {
             <p className="text-sm text-jx-muted">
               No tasks yet.{" "}
               {can("task.create") && (
-                <Link href="/dashboard/tasks" className="text-cyan-400 hover:underline">
+                <Link href="/dashboard/tasks" className="text-zinc-400 hover:underline">
                   Create the first one
                 </Link>
               )}
@@ -160,7 +160,7 @@ export default function CommandCenter() {
                   <span className="w-24 capitalize text-sm text-jx-muted">{status}</span>
                   <span className="h-2.5 flex-1 overflow-hidden rounded-full bg-jx-line">
                     <span
-                      className="block h-full rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500"
+                      className="block h-full rounded-full bg-gradient-to-r from-zinc-400 to-zinc-500"
                       style={{ width: `${Math.round((count / taskTotal) * 100)}%` }}
                     />
                   </span>
@@ -179,21 +179,21 @@ export default function CommandCenter() {
           <div className="space-y-3">
             <Link
               href="/dashboard/approvals"
-              className="flex items-center justify-between rounded-lg border border-jx-line px-3 py-2.5 hover:border-cyan-400/50"
+              className="flex items-center justify-between rounded-lg border border-jx-line px-3 py-2.5 hover:border-zinc-400/50"
             >
               <span className="text-sm text-jx-muted">Pending approvals</span>
               <Badge status={data.approvals.pending ? "pending" : "active"} label={`${data.approvals.pending}`} />
             </Link>
             <Link
               href="/dashboard/documents"
-              className="flex items-center justify-between rounded-lg border border-jx-line px-3 py-2.5 hover:border-cyan-400/50"
+              className="flex items-center justify-between rounded-lg border border-jx-line px-3 py-2.5 hover:border-zinc-400/50"
             >
               <span className="text-sm text-jx-muted">Documents stored</span>
               <span className="text-sm font-semibold text-white">{data.documents.count}</span>
             </Link>
             <Link
               href="/dashboard/inventory"
-              className="flex items-center justify-between rounded-lg border border-jx-line px-3 py-2.5 hover:border-cyan-400/50"
+              className="flex items-center justify-between rounded-lg border border-jx-line px-3 py-2.5 hover:border-zinc-400/50"
             >
               <span className="text-sm text-jx-muted">Low-stock products</span>
               <Badge status={data.inventory.low_stock ? "pending" : "active"} label={`${data.inventory.low_stock}`} />
@@ -212,7 +212,7 @@ export default function CommandCenter() {
               Recent activity
             </h2>
             {can("security.view") && (
-              <Link href="/dashboard/security" className="text-xs text-cyan-400 hover:underline">
+              <Link href="/dashboard/security" className="text-xs text-zinc-400 hover:underline">
                 Audit log →
               </Link>
             )}

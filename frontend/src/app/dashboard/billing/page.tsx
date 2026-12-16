@@ -200,18 +200,18 @@ export default function BillingPage() {
       />
 
       {error && (
-        <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+        <div role="alert" className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
           {error}
         </div>
       )}
       {note && (
-        <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+        <div className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
           {note}
         </div>
       )}
 
       {sub?.cancel_at_period_end && (
-        <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+        <div className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
           Your subscription is set to cancel at period end (
           {fmtDate(sub.period_end)}).
         </div>
@@ -225,7 +225,7 @@ export default function BillingPage() {
               return (
                 <Card
                   key={p.code}
-                  className={`flex flex-col !p-5 ${current ? "ring-1 ring-cyan-400/50" : ""}`}
+                  className={`flex flex-col !p-5 ${current ? "ring-1 ring-zinc-400/50" : ""}`}
                 >
                   <div className="flex items-center justify-between">
                     <h3 className="text-lg font-bold text-white">{p.name}</h3>
@@ -248,7 +248,7 @@ export default function BillingPage() {
                   <ul className="mt-4 flex-1 space-y-1.5 text-sm text-jx-muted">
                     {p.features.map((f) => (
                       <li key={f} className="flex gap-2">
-                        <span className="text-cyan-400">✓</span>
+                        <span className="text-zinc-400">✓</span>
                         {f}
                       </li>
                     ))}
@@ -278,7 +278,7 @@ export default function BillingPage() {
                           {["stripe", "jazzcash", "easypaisa"].map((prov) => (
                             <button
                               key={prov}
-                              className="flex-1 rounded-lg border border-jx-line px-2 py-1.5 text-[11px] uppercase tracking-wide text-jx-muted transition hover:border-cyan-400/60 hover:text-cyan-300"
+                              className="flex-1 rounded-lg border border-jx-line px-2 py-1.5 text-[11px] uppercase tracking-wide text-jx-muted transition hover:border-zinc-400/60 hover:text-zinc-300"
                               disabled={busy === p.code}
                               onClick={() => void checkout(p.code, prov)}
                             >
@@ -355,10 +355,10 @@ function UsagePanel({ sub }: { sub: Subscription }) {
                   <div
                     className={`h-full rounded-full ${
                       (pct ?? 0) >= 90
-                        ? "bg-red-400"
+                        ? "bg-zinc-400"
                         : (pct ?? 0) >= 70
-                          ? "bg-amber-400"
-                          : "bg-gradient-to-r from-cyan-400 to-indigo-500"
+                          ? "bg-zinc-400"
+                          : "bg-gradient-to-r from-zinc-400 to-zinc-500"
                     }`}
                     style={{ width: `${pct ?? 0}%` }}
                   />
@@ -445,7 +445,7 @@ function TicketsPanel() {
         </h2>
         <Card>
           <form onSubmit={create} className="space-y-3">
-            {note && <div className="text-sm text-cyan-300">{note}</div>}
+            {note && <div className="text-sm text-zinc-300">{note}</div>}
             <Input
               label="Subject"
               required
@@ -543,7 +543,7 @@ function LicensesPanel({ canManage }: { canManage: boolean }) {
             {licenses.map((l) => (
               <Card key={l.id} className="!p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <code className="truncate text-xs text-cyan-300">
+                  <code className="truncate text-xs text-zinc-300">
                     {l.license_key}
                   </code>
                   <Badge status={l.status} />
@@ -564,7 +564,7 @@ function LicensesPanel({ canManage }: { canManage: boolean }) {
         </h2>
         <Card>
           <form onSubmit={issue} className="space-y-3">
-            {note && <div className="text-sm text-red-300">{note}</div>}
+            {note && <div className="text-sm text-zinc-300">{note}</div>}
             <Select
               label="Edition"
               value={form.edition}
@@ -599,7 +599,7 @@ function LicensesPanel({ canManage }: { canManage: boolean }) {
           </form>
 
           {issued && (
-            <div className="mt-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+            <div className="mt-3 rounded-lg border border-zinc-500/40 bg-zinc-500/10 p-3 text-xs text-zinc-200">
               <strong>License key:</strong>
               <code className="mt-1 block break-all">{issued.key}</code>
               <strong className="mt-2 block">HMAC signature:</strong>

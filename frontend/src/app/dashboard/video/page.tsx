@@ -200,7 +200,7 @@ export default function VideoPage() {
       {error && (
         <div
           role="alert"
-          className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200"
+          className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200"
         >
           {error}
         </div>
@@ -208,12 +208,12 @@ export default function VideoPage() {
       {notice && (
         <div
           role="status"
-          className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-100"
+          className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-100"
         >
           <span>{notice}</span>
           <button
             type="button"
-            className="text-emerald-200/70 hover:text-white"
+            className="text-zinc-200/70 hover:text-white"
             onClick={() => setNotice("")}
             aria-label="Dismiss"
           >
@@ -346,7 +346,7 @@ export default function VideoPage() {
                             href={j.youtube_url}
                             target="_blank"
                             rel="noreferrer"
-                            className="rounded-lg border border-red-500/40 px-3 py-1.5 text-sm text-red-300 hover:bg-red-500/10"
+                            className="rounded-lg border border-zinc-500/40 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-500/10"
                           >
                             Watch on YouTube ↗
                           </a>
@@ -372,7 +372,7 @@ export default function VideoPage() {
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
                     <div
-                      className="h-full rounded-full bg-cyan-400 transition-all"
+                      className="h-full rounded-full bg-zinc-400 transition-all"
                       style={{ width: `${Math.max(4, j.progress)}%` }}
                     />
                   </div>
@@ -380,7 +380,7 @@ export default function VideoPage() {
               )}
 
               {j.status === "failed" && j.error && (
-                <p className="mt-3 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                <p className="mt-3 rounded-lg bg-zinc-500/10 px-3 py-2 text-xs text-zinc-200">
                   {j.error}
                 </p>
               )}

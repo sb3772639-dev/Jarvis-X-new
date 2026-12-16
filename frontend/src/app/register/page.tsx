@@ -126,8 +126,8 @@ export default function RegisterPage() {
                     className={`h-1.5 flex-1 rounded-full ${
                       i < strength
                         ? strength >= 3
-                          ? "bg-emerald-400"
-                          : "bg-amber-400"
+                          ? "bg-zinc-400"
+                          : "bg-zinc-400"
                         : "bg-jx-line"
                     }`}
                   />
@@ -157,7 +157,7 @@ export default function RegisterPage() {
 
           <p className="text-center text-sm text-jx-muted">
             Already registered?{" "}
-            <Link href="/login" className="font-semibold text-cyan-400 hover:underline">
+            <Link href="/login" className="font-semibold text-zinc-400 hover:underline">
               Sign in
             </Link>
           </p>
