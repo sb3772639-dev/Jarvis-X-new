@@ -120,7 +120,7 @@ _ensure_file_logging()
 # ------------------------------------------------- live controls (spec §4/§19)
 # Tray + global hotkeys make the listener controllable WITHOUT the AI:
 #   Ctrl+Alt+M          mute / unmute the mic
-#   Ctrl+Alt+T          push-to-talk (next command needs no wake word)
+#   Ctrl+Alt+T / F8     push-to-talk (next command needs no wake word)
 #   Ctrl+Alt+S          stop current speech playback
 #   Ctrl+Alt+Shift+E    emergency stop (ACTIVATE only — unlock = dashboard)
 # Everything degrades honestly: missing lib -> logged once, loop keeps running.
@@ -229,16 +229,21 @@ def show_history(limit: int = 20) -> int:
     return 0
 
 
-def install_hotkeys(server: str, token: str) -> bool:
+def install_hotkeys(server: str, token: str,
+                    ptt_hotkey: str | None = None) -> bool:
     """Global hotkeys via `keyboard`. Missing lib -> honest False."""
     try:
         import keyboard
     except Exception as exc:  # noqa: BLE001
         logger.warning("hotkeys unavailable (%s)", exc)
         return False
+    if ptt_hotkey is None:
+        ptt_hotkey = load_voice_config()["ptt_hotkey"]
     try:
         keyboard.add_hotkey("ctrl+alt+m", toggle_mute)
         keyboard.add_hotkey("ctrl+alt+t", request_ptt)
+        if ptt_hotkey and ptt_hotkey != "ctrl+alt+t":
+            keyboard.add_hotkey(ptt_hotkey, request_ptt)
         keyboard.add_hotkey("ctrl+alt+s", stop_speaking)
 
         def _estop() -> None:
@@ -247,16 +252,18 @@ def install_hotkeys(server: str, token: str) -> bool:
             print(result)
 
         keyboard.add_hotkey("ctrl+alt+shift+e", _estop)
-        logger.info("hotkeys armed: Ctrl+Alt+M mute · Ctrl+Alt+T talk · "
+        extra = "" if ptt_hotkey in ("", "ctrl+alt+t") else (
+            " · " + ptt_hotkey.upper() + " talk")
+        logger.info("hotkeys armed: Ctrl+Alt+M mute · Ctrl+Alt+T talk%s · "
                     "Ctrl+Alt+S stop speech · "
-                    "Ctrl+Alt+Shift+E emergency stop")
+                    "Ctrl+Alt+Shift+E emergency stop", extra)
         return True
     except Exception as exc:  # noqa: BLE001
         logger.warning("hotkey registration failed (%s)", exc)
         return False
 
 
-def start_tray(server: str, token: str) -> bool:
+def start_tray(server: str, token: str, ptt_hotkey: str | None = None) -> bool:
     """System-tray icon (pystray): mute / PTT / e-stop / dashboard / quit."""
     try:
         import threading
@@ -267,6 +274,8 @@ def start_tray(server: str, token: str) -> bool:
     except Exception as exc:  # noqa: BLE001
         logger.warning("tray unavailable (%s)", exc)
         return False
+    if ptt_hotkey is None:
+        ptt_hotkey = load_voice_config()["ptt_hotkey"]
     try:
         img = Image.new("RGB", (64, 64), (17, 24, 39))
         d = ImageDraw.Draw(img)
@@ -292,8 +301,11 @@ def start_tray(server: str, token: str) -> bool:
         menu = pystray.Menu(
             pystray.MenuItem(_mute_title,
                              lambda icon, item: toggle_mute()),
-            pystray.MenuItem("Push to talk now (Ctrl+Alt+T)",
-                             lambda icon, item: request_ptt()),
+            pystray.MenuItem(
+                "Push to talk now (Ctrl+Alt+T"
+                + ("" if ptt_hotkey in ("", "ctrl+alt+t")
+                   else " / " + ptt_hotkey.upper()) + ")",
+                lambda icon, item: request_ptt()),
             pystray.MenuItem("Stop speaking (Ctrl+Alt+S)",
                              lambda icon, item: stop_speaking()),
             pystray.MenuItem("Pause speaking",
@@ -331,6 +343,62 @@ def load_config() -> dict:
     except Exception as exc:  # noqa: BLE001 â€” missing/corrupt config is normal
         logger.warning("no usable agent config (%s)", exc)
         return {}
+
+
+# ---------------------------------------------------------- voice config
+# %LOCALAPPDATA%/JarvisX/voice_config.json - wake/STT debug knobs.
+# Pehli load par defaults isi file me likh jate hain taake aap edit kar
+# sakein (hardcode nahi). CLI flags (--threshold/--patience/--lang) config
+# ko override karte hain.
+VOICE_CONFIG_PATH = CONFIG_DIR / "voice_config.json"
+VOICE_CONFIG_DEFAULTS: dict = {
+    "wake_threshold": 0.15,   # debug: 0.25 se aasaan (score 0.00 reh jata tha)
+    "wake_need": 1,           # debug: 1 hit hi kaafi (pehle 2 in 2.5s)
+    "stt_language": "en-IN",  # South Asian accent par Google ka behtar model
+    "ptt_hotkey": "f8",       # wake word ke bagair direct test
+}
+
+
+def load_voice_config() -> dict:
+    """voice_config.json (missing -> defaults likh do; corrupt -> defaults)."""
+    cfg = dict(VOICE_CONFIG_DEFAULTS)
+    try:
+        if VOICE_CONFIG_PATH.exists():
+            data = json.loads(VOICE_CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for key in VOICE_CONFIG_DEFAULTS:
+                    if key in data:
+                        cfg[key] = data[key]
+        else:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            VOICE_CONFIG_PATH.write_text(
+                json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+            logger.info("voice config written: %s", VOICE_CONFIG_PATH)
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("voice config unreadable (%s) - using defaults", exc)
+    try:
+        cfg["wake_threshold"] = max(0.05, min(0.95, float(cfg["wake_threshold"])))
+    except (TypeError, ValueError):
+        cfg["wake_threshold"] = VOICE_CONFIG_DEFAULTS["wake_threshold"]
+    try:
+        cfg["wake_need"] = max(1, min(5, int(cfg["wake_need"])))
+    except (TypeError, ValueError):
+        cfg["wake_need"] = VOICE_CONFIG_DEFAULTS["wake_need"]
+    cfg["stt_language"] = str(cfg.get("stt_language") or "").strip()[:16] or "en-IN"
+    cfg["ptt_hotkey"] = str(cfg.get("ptt_hotkey") or "").strip().lower()[:24] or "f8"
+    return cfg
+
+
+def resolve_wake_settings(threshold=None, patience=None, lang: str = "") -> dict:
+    """CLI (jab diya) > voice_config.json > built-in defaults."""
+    cfg = load_voice_config()
+    return {
+        "threshold": (float(threshold) if threshold is not None
+                      else cfg["wake_threshold"]),
+        "patience": int(patience) if patience is not None else cfg["wake_need"],
+        "language": lang or cfg["stt_language"],
+        "ptt_hotkey": cfg["ptt_hotkey"],
+    }
 
 
 # ------------------------------------------------------------------ audio
@@ -684,6 +752,8 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
                 logger.info("soft wake accepted via STT (ambient %.0f, cmd=%r)",
                             noise, cmd)
                 return True, noise, audio, cmd, hlang
+            # fail (STT khali ya "jarvis" nahi suna) -> clip taake sun sake
+            _save_debug_clip(audio, rate, f"fail_s{score:.2f}")
             # "jarvis" nahi suna -> background speech, scanning jaari rakho.
 
 
@@ -1266,6 +1336,35 @@ def _save_wake_audio(pcm: bytes, rate: int, tag: str) -> None:
         logger.warning("could not save wake audio: %s", exc)
 
 
+def _save_debug_clip(pcm: bytes, rate: int, tag: str) -> None:
+    """Soft-wake FAIL ki audio -> %LOCALAPPDATA%/JarvisX/debug_clips/.
+
+    Clip sun kar decide karein: accent ka masla (STT khali), background
+    speech, ya mic hi quiet hai. Sirf last 20 files rakhi jati hain.
+    """
+    try:
+        d = CONFIG_DIR / "debug_clips"
+        d.mkdir(parents=True, exist_ok=True)
+        import wave as _wave
+        safe = re.sub(r"[^0-9A-Za-z_.-]", "_", tag)
+        path = d / f"soft_{time.strftime('%Y%m%d_%H%M%S')}_{safe}.wav"
+        with _wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(pcm)
+        old = sorted(d.glob("soft_*.wav"))
+        for f in old[:-20]:
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        logger.info("debug clip saved: %s (%.1fs)",
+                    path.name, len(pcm) / (2 * rate))
+    except Exception as exc:  # noqa: BLE001 - debug dump must never break listening
+        logger.warning("could not save debug clip: %s", exc)
+
+
 # ------------------------------------------------- local fast path (0 sec)
 # Commands the desktop listener can answer or execute ITSELF: app kholna,
 # URL kholna, chitchat. Backend LLM ko is CPU par 25-70s lagte hain — yeh
@@ -1518,10 +1617,11 @@ def release_lock(name: str) -> None:
 
 # ------------------------------------------------------------------- loop
 def run_voice_loop(server: str, token: str, language: str = "en-US",
-                   threshold: float = 0.25, patience: int = 2,
+                   threshold: float = 0.15, patience: int = 1,
                    max_seconds: float = 8.0, once: bool = False,
                    use_tts: bool = True, with_tray: bool = True,
-                   with_hotkeys: bool = True) -> int:
+                   with_hotkeys: bool = True,
+                   ptt_hotkey: str | None = None) -> int:
     model = load_wake_model()
     for attempt in range(10):                 # mic may be busy at boot
         try:
@@ -1534,14 +1634,14 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
     else:
         logger.error("no microphone available â€” voice listener stopped")
         return 3
-    logger.info("listening for '%s' (threshold %.2f, mic %s Hz, lang %s)",
-                WAKE_WORD, threshold, rate, language)
+    logger.info("listening for '%s' (threshold %.2f, need %d, mic %s Hz, lang %s)",
+                WAKE_WORD, threshold, patience, rate, language)
     # Tray + hotkeys AFTER the mic is up (both degrade to a log line if a
     # library is missing — the listener itself never dies because of them).
     if with_hotkeys:
-        install_hotkeys(server, token)
+        install_hotkeys(server, token, ptt_hotkey)
     if with_tray:
-        start_tray(server, token)
+        start_tray(server, token, ptt_hotkey)
     if use_tts:
         init_engine()       # persistent TTS engine (fail = legacy fallback)
         speak("Jarvis is listening.")
@@ -1815,7 +1915,13 @@ def self_test() -> int:
         finally:
             engine.close()
 
+    def wakecfg_check() -> str:
+        s = resolve_wake_settings()
+        return (f"threshold {s['threshold']}, need {s['patience']}, "
+                f"stt {s['language']}, ptt {s['ptt_hotkey'].upper()}")
+
     check("config", cfg_check)
+    check("wake settings", wakecfg_check)
     check("server", server_check)
     check("wake model", model_check)
     check("microphone", mic_check)
@@ -1831,11 +1937,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="JARVIS X always-on voice listener")
     parser.add_argument("--server", default="",
                         help="backend URL (defaults to the paired server)")
-    parser.add_argument("--lang", default="en-US",
-                        help="transcription language: en-US (default) or ur-PK")
-    parser.add_argument("--threshold", type=float, default=0.25,
+    parser.add_argument("--lang", default="",
+                        help="transcription language (default: voice_config.json, en-IN)")
+    parser.add_argument("--threshold", type=float, default=None,
                         help="wake-word sensitivity 0.1â€“0.9 (lower = more sensitive)")
-    parser.add_argument("--patience", type=int, default=2,
+    parser.add_argument("--patience", type=int, default=None,
                         help="hits required within ~2.5s (higher = fewer false alarms)")
     parser.add_argument("--max-seconds", type=float, default=8.0,
                         help="longest command to record")
@@ -1866,13 +1972,14 @@ def main(argv: list[str] | None = None) -> int:
     if not server or not token:
         print("Not paired. Run: python agent.py --pair")
         return 2
+    wake = resolve_wake_settings(args.threshold, args.patience, args.lang)
 
     if args.text:
         # Bypass mic + wake word â€” direct command path (also the test hook).
         logger.info("text command: %s", args.text)
         # Same order as the live loop: local fast path first (0 seconds),
         # server only when the command really needs the AI.
-        fast = local_command(args.text, args.lang or "en-US")
+        fast = local_command(args.text, wake["language"])
         if fast is not None:
             logger.info("local reply: %s", fast)
             reply = fast
@@ -1893,14 +2000,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run_voice_loop(
             server, token,
-            language=args.lang,
-            threshold=args.threshold,
-            patience=args.patience,
+            language=wake["language"],
+            threshold=wake["threshold"],
+            patience=wake["patience"],
             max_seconds=args.max_seconds,
             once=args.once,
             use_tts=not args.no_speak,
             with_tray=not args.no_tray,
             with_hotkeys=not args.no_hotkeys,
+            ptt_hotkey=wake["ptt_hotkey"],
         )
     except Exception:
         # A crash must land in voice.log â€” a silent black-box listener is

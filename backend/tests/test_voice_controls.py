@@ -478,3 +478,112 @@ def test_engine_singleton_lifecycle(monkeypatch):
     assert e3 is not None and e3 is not e1  # fresh after close
     voice.close_engine()
     assert bridge.closed is True
+
+
+# ------------------------------------------------- wake config + debug clips
+def test_voice_config_defaults_persist_and_clamp(monkeypatch, tmp_path):
+    monkeypatch.setattr(voice, "VOICE_CONFIG_PATH",
+                        tmp_path / "voice_config.json")
+    monkeypatch.setattr(voice, "CONFIG_DIR", tmp_path)
+
+    # defaults first load par hi file me likh jati hain (editable, no hardcode)
+    cfg = voice.load_voice_config()
+    assert cfg == {"wake_threshold": 0.15, "wake_need": 1,
+                   "stt_language": "en-IN", "ptt_hotkey": "f8"}
+    assert (tmp_path / "voice_config.json").exists()
+
+    # user edits respected
+    voice.VOICE_CONFIG_PATH.write_text(
+        json.dumps({"wake_threshold": 0.4, "wake_need": 3,
+                    "stt_language": "ur-PK", "ptt_hotkey": "ctrl+alt+f8"}),
+        encoding="utf-8")
+    cfg = voice.load_voice_config()
+    assert cfg["wake_threshold"] == 0.4 and cfg["wake_need"] == 3
+    assert cfg["stt_language"] == "ur-PK"
+    assert cfg["ptt_hotkey"] == "ctrl+alt+f8"
+
+    # corrupt file -> honest defaults
+    voice.VOICE_CONFIG_PATH.write_text("{not json", encoding="utf-8")
+    assert voice.load_voice_config()["wake_threshold"] == 0.15
+
+    # out-of-range -> clamped, not trusted
+    voice.VOICE_CONFIG_PATH.write_text(
+        json.dumps({"wake_threshold": 5, "wake_need": 0}), encoding="utf-8")
+    cfg = voice.load_voice_config()
+    assert cfg["wake_threshold"] == 0.95 and cfg["wake_need"] == 1
+
+
+def test_resolve_wake_settings_cli_beats_config(monkeypatch, tmp_path):
+    monkeypatch.setattr(voice, "VOICE_CONFIG_PATH",
+                        tmp_path / "voice_config.json")
+    voice.VOICE_CONFIG_PATH.write_text(
+        json.dumps({"wake_threshold": 0.4, "wake_need": 3,
+                    "stt_language": "ur-PK", "ptt_hotkey": "f9"}),
+        encoding="utf-8")
+
+    # bina CLI -> config ke values (debug defaults yahin rehte hain)
+    s = voice.resolve_wake_settings()
+    assert s == {"threshold": 0.4, "patience": 3,
+                 "language": "ur-PK", "ptt_hotkey": "f9"}
+
+    # explicit CLI flags win over config
+    s = voice.resolve_wake_settings(0.15, 1, "en-IN")
+    assert s["threshold"] == 0.15 and s["patience"] == 1
+    assert s["language"] == "en-IN"
+    assert s["ptt_hotkey"] == "f9"        # hotkey has no CLI flag
+
+
+def test_soft_wake_fail_saves_debug_clip(monkeypatch, tmp_path):
+    monkeypatch.setattr(voice, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(voice, "transcribe",
+                        lambda pcm, rate, lang: ("", lang))
+
+    class _ScriptedStream:
+        """Loud speech-like chunks; test ko exception se khatam karta hai."""
+
+        def __init__(self):
+            self.reads = 0
+
+        def read(self, chunk, exception_on_overflow=False):
+            self.reads += 1
+            if self.reads > 200:
+                raise RuntimeError("end of scripted stream")
+            return b"\x30\x75" * chunk        # constant 30000 = loud
+
+    class _UnsureModel:
+        def predict(self, _x):
+            return {"hey_jarvis": 0.23}       # soft zone: unsure + loud
+
+    with pytest.raises(RuntimeError, match="end of scripted stream"):
+        voice.wait_for_wake(_ScriptedStream(), _UnsureModel(), 16000,
+                            threshold=0.9, patience=3, language="en-IN")
+
+    clips = sorted((tmp_path / "debug_clips").glob("soft_*.wav"))
+    assert len(clips) == 1
+    assert "fail_s0.23" in clips[0].name
+    import wave
+    with wave.open(str(clips[0]), "rb") as w:
+        assert w.getframerate() == 16000
+        assert w.getnchannels() == 1
+
+
+def test_ptt_hotkey_from_config_registered(monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+
+    registered = {}
+    fake_keyboard = SimpleNamespace(
+        add_hotkey=lambda key, callback: registered.__setitem__(key, callback)
+    )
+    monkeypatch.setitem(sys.modules, "keyboard", fake_keyboard)
+    monkeypatch.setattr(voice, "VOICE_CONFIG_PATH",
+                        tmp_path / "voice_config.json")
+    voice.VOICE_CONFIG_PATH.write_text(json.dumps({"ptt_hotkey": "f8"}),
+                                       encoding="utf-8")
+
+    assert voice.install_hotkeys("http://127.0.0.1:9", "unused") is True
+    assert registered["f8"] is voice.request_ptt          # config-driven PTT
+    assert registered["ctrl+alt+t"] is voice.request_ptt  # classic backup
+    voice.quit_listener()
+    assert voice._CTRL["quit"] is True
+    voice._CTRL["quit"] = False

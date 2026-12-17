@@ -221,7 +221,8 @@ hai. Aapko page kholna nahi parta.
 4. `--install-autostart` kar chuke hain to ye **har Windows login par apne aap**
    shuru ho jata hai (Startup entry `JarvisXAgent.bat` dono ko start karti hai).
 
-**Zubaan:** `--lang en-US` (default) ya `--lang ur-PK` (Urdu speech).
+**Zubaan:** default `voice_config.json` ki `stt_language` (ab `en-IN`,
+South Asian accent ke liye behtar) ya CLI `--lang ur-PK` (Urdu speech).
 Roz ki setting: Startup entry mein `--lang` likha hota hai — badalna ho to
 `python desktop\agent.py --install-autostart` dobara chalayen.
 
@@ -238,8 +239,19 @@ Roz ki setting: Startup entry mein `--lang` likha hota hai — badalna ho to
 **Debug:**
 - Listener ka log (pythonw mein console nahi hota):
   `%LOCALAPPDATA%\JarvisX\voice.log`
-- Sunai kam ya zyada de? `--threshold 0.4` (zyada sensitive) ya `0.6` (kam).
+- **Wake settings:** `%LOCALAPPDATA%\JarvisX\voice_config.json` —
+  `wake_threshold` (0.15, pehle 0.25), `wake_need` (1, pehle 2),
+  `stt_language` (en-IN), `ptt_hotkey` (f8). File edit karke listener
+  restart karein; CLI `--threshold 0.4` / `--patience 2` ek run ke liye
+  override karta hai.
+- **Wake nahi pakda?** Soft-wake fail par audio clip
+  `%LOCALAPPDATA%\JarvisX\debug_clips\` me save hoti hai (last 20) —
+  clip sun kar pata chalta hai: accent, background speech, ya mic quiet.
+- **Bagair wake word ke test:** `F8` (ya `Ctrl+Alt+T`) dabayein — agla
+  command seedha record hota hai.
 - Sirf ek dafa test karna ho: `python desktop\voice.py --once`
+- Sab kuch check: `python desktop\voice.py --self-test` (ab `wake
+  settings` line bhi — threshold/need/stt/ptt).
 
 ---
 

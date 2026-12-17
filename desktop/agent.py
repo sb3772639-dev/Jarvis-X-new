@@ -216,13 +216,17 @@ def action_open_app(target: str) -> dict:
         subprocess.Popen([str(p)], shell=False)
         return {"ok": True, "method": "direct", "target": str(p)}
 
+    # NOTE: `powershell -Command "..." extra args` does NOT fill $args -
+    # trailing tokens are parsed as part of the command (live-verified).
+    # Embed the (metachar-guarded, quote-escaped) target in the script.
+    quoted = target.replace("'", "''")
     ps = (
         "$ErrorActionPreference='Stop'; "
-        "Start-Process -FilePath $args[0] -ErrorAction Stop"
+        f"Start-Process -FilePath '{quoted}' -ErrorAction Stop"
     )
     try:
         subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps, "x", target],
+            ["powershell", "-NoProfile", "-Command", ps],
             check=True, timeout=20, capture_output=True, shell=False,
         )
         return {"ok": True, "method": "start_process", "target": target}
@@ -318,9 +322,11 @@ def action_type_text(target: str) -> dict:
     if not target:
         return {"ok": False, "error": "no text"}
     try:
+        # $args trick doesn't work with -Command (see action_open_app);
+        # single-quoted PS literal + '' escape = injection-safe for any text.
         subprocess.run(
             ["powershell", "-NoProfile", "-Command",
-             "Set-Clipboard -Value $args[0]", "x", target],
+             f"Set-Clipboard -Value '{target.replace(chr(39), chr(39) * 2)}'"],
             check=True, timeout=15, capture_output=True,
         )
         # Ctrl+V via SendKeys

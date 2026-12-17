@@ -478,13 +478,19 @@ koi delta na aaya ho). Tests: `test_ai_stream.py` 9 PASS.
 **Kya hai:** `desktop/voice.py` me live controls:
 - **System tray icon** (pystray + Pillow): mute/unmute, push-to-talk,
   stop current speech, emergency stop, dashboard open, quit.
-- **Global hotkeys:** `Ctrl+Alt+M` mic mute · `Ctrl+Alt+T`
-  push-to-talk (agle command ke liye wake word nahi chahiye) ·
+- **Global hotkeys:** `Ctrl+Alt+M` mic mute · `Ctrl+Alt+T` ya `F8`
+  push-to-talk (agle command ke liye wake word nahi chahiye; extra hotkey
+  `voice_config.json` → `ptt_hotkey`) ·
   `Ctrl+Alt+S` stop current Windows speech ·
   `Ctrl+Alt+Shift+E` **emergency stop** — sirf ACTIVATE (server par
   agent-token se); unlock sirf authenticated dashboard user (spec §19:
   hotkey lock karta hai, unlock kabhi nahi).
 - **Command history** `voice_history.jsonl` + `voice.py --history`.
+- **Wake debugging:** settings `%LOCALAPPDATA%/JarvisX/voice_config.json`
+  (`wake_threshold` 0.15, `wake_need` 1, `stt_language` en-IN,
+  `ptt_hotkey` f8 — CLI `--threshold/--patience/--lang` override);
+  soft-wake fail clips `debug_clips/` (last 20); self-test me
+  `wake settings` line.
 - Missing library (`keyboard`/`pystray`) par honest degrade — ek log
   line, listener khud nahi marta.
 
@@ -850,10 +856,12 @@ har feature real backend endpoint ya real external API call karta hai
    par naya process nahi. Rate −10..10 + volume 0..100 (`voice_settings.json`,
    clamp + persist + live apply), pause/resume, instant interrupt
    (`Ctrl+Alt+S`/tray/PTT, ~85ms); spawn-fail/crash par one-shot fallback
-   (kabhi chup nahi). Tests: `test_voice_controls.py` 23. Baqi gap: awaz
+   (kabhi chup nahi). Tests: `test_voice_controls.py` 28. Baqi gap: awaz
    se (AEC bina) bol rahi TTS rokna nahi — hotkey/tray/PTT se rokein.
-4. 🟡 **Wake word configurable nahi** — fixed `hey_jarvis`; `--wake-word`
-   flag nahi (sensitivity `--threshold` hai).
+4. 🟡 **Wake WORD itself configurable nahi** — fixed `hey_jarvis`;
+   `--wake-word` flag nahi. Sensitivity/need/STT-language/PTT-hotkey ab
+   `voice_config.json` me hain (CLI `--threshold`/`--patience`/`--lang`
+   override karta hai).
 5. 🟡 **GUI automation (Part 14):** pyautogui / UIAutomation / OCR
    integrate nahi — desktop agent ke 23 actions (open/type/read/file
    ops + window list/focus/minimize/maximize/close) tak mehdood.
