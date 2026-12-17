@@ -2,7 +2,17 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT / "desktop") not in sys.path:
+    sys.path.insert(0, str(_ROOT / "desktop"))
+
+import agent as desktop_agent  # noqa: E402
 
 
 async def _enable_computer_use(monkeypatch) -> None:
@@ -148,8 +158,42 @@ def test_computer_control_enum_covers_all_agent_actions():
     missing = agent_actions - enum
     assert not missing, f"actions missing from tool enum: {missing}"
     # sanity: the expanded set is present
-    for a in ("list_dir", "read_file", "delete_file", "run_command", "open_url"):
+    for a in ("list_dir", "read_file", "delete_file", "run_command", "open_url",
+              "preview_organize_files", "organize_files"):
         assert a in enum
+
+
+def test_file_organization_preview_is_read_only_and_skips_hidden_files(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / "photo.png").write_bytes(b"image")
+    (tmp_path / "notes.txt").write_text("keep", encoding="utf-8")
+    (tmp_path / ".private.txt").write_text("hidden", encoding="utf-8")
+    (tmp_path / "child").mkdir()
+
+    result = desktop_agent.action_preview_organize_files(str(tmp_path))
+
+    assert result["ok"] is True
+    assert result["preview_only"] is True
+    assert result["count"] == 2
+    assert (tmp_path / "photo.png").is_file()
+    assert not (tmp_path / "Images").exists()
+    assert not (tmp_path / "Documents").exists()
+
+
+def test_file_organization_moves_without_overwriting(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / "notes.txt").write_text("new", encoding="utf-8")
+    docs = tmp_path / "Documents"
+    docs.mkdir()
+    (docs / "notes.txt").write_text("existing", encoding="utf-8")
+
+    result = desktop_agent.action_organize_files(str(tmp_path))
+
+    assert result["ok"] is True
+    assert result["moved_count"] == 1
+    assert (docs / "notes.txt").read_text(encoding="utf-8") == "existing"
+    assert (docs / "notes (1).txt").read_text(encoding="utf-8") == "new"
+    assert not (tmp_path / "notes.txt").exists()
 
 
 async def test_heuristic_routes_file_paths_to_computer_control():
@@ -168,6 +212,16 @@ async def test_heuristic_routes_file_paths_to_computer_control():
     h = heuristic_tool("open https://example.com/report", spec)
     assert h == ("computer_control",
                  {"action": "open_url", "target": "https://example.com/report"})
+
+    h = heuristic_tool("organize files in C:\\Users\\me\\Office", spec)
+    assert h == ("computer_control", {
+        "action": "organize_files", "target": "C:\\Users\\me\\Office"
+    })
+
+    h = heuristic_tool("preview organize files in C:\\Users\\me\\Office", spec)
+    assert h == ("computer_control", {
+        "action": "preview_organize_files", "target": "C:\\Users\\me\\Office"
+    })
 
     # no path and no URL -> never invent a target
     h = heuristic_tool("kuch aur batao", spec)
@@ -260,3 +314,52 @@ async def test_agent_emergency_stop_rejects_bad_token(client):
     r = await client.post("/api/v1/agents/emergency-stop/agent",
                           json={"reason": "x"})
     assert r.status_code == 401, r.text
+
+
+# ------------------------------------------------------- window management
+def test_window_actions_registered_with_safe_policy():
+    """Window actions exist locally; list=read-only, mutations need ask."""
+    for action in ("list_windows", "focus_window", "minimize_window",
+                   "maximize_window", "close_window"):
+        assert action in desktop_agent.ACTIONS, action
+        assert desktop_agent.DEFAULT_POLICY[action] in {"allow", "ask"}, action
+    assert desktop_agent.DEFAULT_POLICY["list_windows"] == "allow"
+
+
+def test_list_windows_returns_visible_windows():
+    if not desktop_agent.IS_WINDOWS:
+        pytest.skip("window enumeration is Windows-only")
+    result = desktop_agent.action_list_windows()
+    assert result["ok"] is True
+    assert isinstance(result["windows"], list)
+    for w in result["windows"]:
+        assert w["title"], "untitled windows must be filtered out"
+        assert w["hwnd"] > 0
+        assert isinstance(w.get("process", ""), str)
+
+
+def test_window_target_resolution_never_guesses(monkeypatch):
+    fake = [
+        {"hwnd": 11, "title": "Notes - Notepad", "pid": 101},
+        {"hwnd": 22, "title": "Notes - Word", "pid": 102},
+        {"hwnd": 33, "title": "Terminal", "pid": 103},
+    ]
+    monkeypatch.setattr(desktop_agent, "_iter_windows", lambda: list(fake))
+
+    # empty target: never act, tell the operator to list windows first
+    hwnd, res = desktop_agent._resolve_window("")
+    assert hwnd is None and res["ok"] is False
+
+    # unique match resolves
+    hwnd, res = desktop_agent._resolve_window("terminal")
+    assert hwnd == 33 and res["ok"] is True
+
+    # ambiguous match: refuse and return candidates (no guessing)
+    hwnd, res = desktop_agent._resolve_window("notes")
+    assert hwnd is None and res["ok"] is False
+    assert len(res["matches"]) == 2
+
+    # no match: honest error plus what IS visible
+    hwnd, res = desktop_agent._resolve_window("no-such-window")
+    assert hwnd is None and res["ok"] is False
+    assert "visible_windows" in res

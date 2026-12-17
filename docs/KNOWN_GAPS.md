@@ -164,6 +164,10 @@ apne aap chalega.
 **Kya hai:**
 - `desktop/agent.py` **`--self-test` PASS** hai (73 apps detected, injection
   guard + approval gate verified).
+- File organizer actions: `preview_organize_files` sirf direct-child files ka
+  extension-based plan dikhata; `organize_files` approval ke baad unhein
+  type folders mein move karta. Hidden files/folders skip hote hain aur
+  existing names overwrite nahi hote. Is action ke unit tests pass hain.
 - Backend ke `desktop-token`, `desktop/pair`, `desktop-jobs`,
   `desktop-jobs/{id}/result` endpoints **tested hain** (pytest).
 
@@ -469,13 +473,14 @@ koi delta na aaya ho). Tests: `test_ai_stream.py` 9 PASS.
 
 ---
 
-## 32. 🟢 Voice controls — tray, mic mute, push-to-talk, e-stop hotkey
+## 32. 🟢 Voice controls — tray, mic mute, push-to-talk, stop speech, e-stop
 
 **Kya hai:** `desktop/voice.py` me live controls:
 - **System tray icon** (pystray + Pillow): mute/unmute, push-to-talk,
-  emergency stop, dashboard open, quit.
+  stop current speech, emergency stop, dashboard open, quit.
 - **Global hotkeys:** `Ctrl+Alt+M` mic mute · `Ctrl+Alt+T`
   push-to-talk (agle command ke liye wake word nahi chahiye) ·
+  `Ctrl+Alt+S` stop current Windows speech ·
   `Ctrl+Alt+Shift+E` **emergency stop** — sirf ACTIVATE (server par
   agent-token se); unlock sirf authenticated dashboard user (spec §19:
   hotkey lock karta hai, unlock kabhi nahi).
@@ -483,7 +488,7 @@ koi delta na aaya ho). Tests: `test_ai_stream.py` 9 PASS.
 - Missing library (`keyboard`/`pystray`) par honest degrade — ek log
   line, listener khud nahi marta.
 
-Tests: `test_voice_controls.py` 7 PASS + `test_desktop.py` e-stop
+Tests: `test_voice_controls.py` 10+ PASS + `test_desktop.py` e-stop
 hotkey endpoint tests (activate-only + bad token 401).
 
 **Known gaps (honest):**
@@ -598,7 +603,7 @@ quiet-voice capture, room-noise ignore, autogain, local chitchat ×2) +
 | 6 | LLM-quality AI (Ollama model) | 🟢 `qwen2.5:3b` pulled (re-pull after models folder wiped); unstable network noted |
 | 7 | Docker images build | 🔴 Docker not installed |
 | 8 | CI pipeline execution | 🟡 Committed; GitHub remote/Actions pending |
-| 9 | Desktop agent pairing E2E | 🟡 Halves tested separately |
+| 9 | Desktop agent pairing E2E | 🟡 Safety tests + approved file organizer; live pairing/device actions pending |
 | 10 | Redis usage (cache/queue) | 🟡 Limiter uses Redis; cache/queue pending |
 | 11 | PostgreSQL + Alembic migrations | 🟡 Alembic baseline; PostgreSQL apply/RLS pending |
 | 12 | Full RTL layout | 🟡 Text works, layout LTR |
@@ -621,7 +626,7 @@ quiet-voice capture, room-noise ignore, autogain, local chitchat ×2) +
 | 29 | Gemini cloud AI | 🟢 LIVE — key set, ~2s chat+tools verified, chain gemini→ollama→offline (12 tests) |
 | 30 | WebSocket live status | 🟢 Org-scoped hub + notify() push + useLiveStatus hook + LIVE badge (9 tests); sirf notification events |
 | 31 | Streaming chat (SSE) | 🟢 Native stream (Gemini/Ollama/offline) + fallback-always-replies + live UI (9 tests); tools sirf non-stream par |
-| 32 | Voice controls (tray/mute/PTT/e-stop) | 🟢 Tray + 3 global hotkeys + history + activate-only e-stop (7+tests); hold-to-talk nahi |
+| 32 | Voice controls (tray/mute/PTT/stop-speech/e-stop) | 🟢 Tray + 4 global hotkeys + history + activate-only e-stop; hold-to-talk nahi |
 | 33 | Proactive monitors | 🟢 Uptime probes + change-notifications + daily summary exactly-once (10 tests); e-stop se nahi rukta (documented) |
 | 34 | Voice latency + capture fixes | 🟢 Threshold/autogain/gate fixes proven on real lost WAV (0.32s→1.04s), 2nd LLM call skip (halved), mic-level self-test (41 tests); mic level user ka low — Windows boost hint built-in |
 
@@ -840,13 +845,18 @@ har feature real backend endpoint ya real external API call karta hai
 2. 🟡 **Task Verification Engine (Part 12):** expected-vs-actual
    verification ka koi abstraction nahi — tool confirmation ko hi "done"
    maana jata hai.
-3. 🟡 **TTS controls (Part 3):** rate/volume/pause/resume/interrupt
-   nahi — fixed Windows SAPI voice (blocking `speak()`).
+3. ✅ **TTS controls (Part 3 — done):** persistent PowerShell SAPI engine
+   (`SAY/STATE/STOP/PAUSE/RESUME/RATE/VOLUME` line protocol) — har reply
+   par naya process nahi. Rate −10..10 + volume 0..100 (`voice_settings.json`,
+   clamp + persist + live apply), pause/resume, instant interrupt
+   (`Ctrl+Alt+S`/tray/PTT, ~85ms); spawn-fail/crash par one-shot fallback
+   (kabhi chup nahi). Tests: `test_voice_controls.py` 23. Baqi gap: awaz
+   se (AEC bina) bol rahi TTS rokna nahi — hotkey/tray/PTT se rokein.
 4. 🟡 **Wake word configurable nahi** — fixed `hey_jarvis`; `--wake-word`
    flag nahi (sensitivity `--threshold` hai).
 5. 🟡 **GUI automation (Part 14):** pyautogui / UIAutomation / OCR
-   integrate nahi — desktop agent ke 16 actions (open/type/read/file
-   ops) tak mehdood.
+   integrate nahi — desktop agent ke 23 actions (open/type/read/file
+   ops + window list/focus/minimize/maximize/close) tak mehdood.
 6. 🟡 **Workflow engine:** queue/retries/parallel branches nahi
    (sequential `run_workflow`); visual builder = form + raw JSON
    textarea, drag-drop canvas nahi.

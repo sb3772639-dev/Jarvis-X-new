@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -65,6 +66,8 @@ DEFAULT_POLICY = {
     # --- expanded laptop control ---
     "list_dir": "allow",       # read-only
     "search_files": "allow",   # read-only
+    "preview_organize_files": "allow",  # read-only plan; server approval still required
+    "organize_files": "ask",  # moves top-level files; server approval required
     "read_file": "ask",        # reads content -> confirm locally
     "create_folder": "ask",
     "move_file": "ask",
@@ -73,6 +76,12 @@ DEFAULT_POLICY = {
     "open_url": "ask",
     "close_app": "ask",
     "run_command": "deny",     # dangerous by default — opt-in only
+    # --- window management ---
+    "list_windows": "allow",   # read-only
+    "focus_window": "ask",
+    "minimize_window": "ask",
+    "maximize_window": "ask",
+    "close_window": "ask",
 }
 
 
@@ -404,6 +413,117 @@ def action_search_files(target: str) -> dict:
             "count": len(matches), "matches": matches}
 
 
+_ORGANIZE_EXTENSIONS = {
+    **{ext: "Images" for ext in (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".svg", ".webp", ".tif", ".tiff")},
+    **{ext: "Spreadsheets" for ext in (".xls", ".xlsx", ".xlsm", ".csv", ".ods")},
+    **{ext: "Presentations" for ext in (".ppt", ".pptx", ".odp")},
+    **{ext: "Audio and Video" for ext in (".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".mp4", ".mov", ".avi", ".mkv", ".wmv", ".webm")},
+    **{ext: "Archives" for ext in (".zip", ".rar", ".7z", ".tar", ".gz")},
+    **{ext: "Code" for ext in (".py", ".js", ".ts", ".html", ".css", ".json", ".xml", ".sql")},
+    **{ext: "Documents" for ext in (".pdf", ".doc", ".docx", ".txt", ".rtf", ".odt", ".md")},
+}
+
+
+def _organization_plan(target: str) -> tuple[Path | None, list[tuple[Path, Path]] | dict]:
+    """Plan shallow, extension-based moves without changing the filesystem."""
+    folder = _guard_path(target)
+    if isinstance(folder, dict):
+        return None, folder
+    if not folder.is_dir():
+        return None, {"ok": False, "error": "not a directory"}
+
+    plan: list[tuple[Path, Path]] = []
+    def is_hidden(path: Path) -> bool:
+        if path.name.startswith("."):
+            return True
+        try:
+            attributes = getattr(path.stat(), "st_file_attributes", 0)
+            hidden_flag = getattr(stat, "FILE_ATTRIBUTE_HIDDEN", 0x2)
+            return bool(attributes & hidden_flag)
+        except OSError:
+            return False
+
+    files = sorted(
+        (path for path in folder.iterdir()
+         if path.is_file() and not is_hidden(path)),
+        key=lambda path: path.name.casefold(),
+    )
+    for source in files:
+        category = _ORGANIZE_EXTENSIONS.get(source.suffix.lower(), "Other")
+        destination_folder = folder / category
+        candidate = destination_folder / source.name
+        if candidate.exists():
+            original = Path(source.name)
+            number = 1
+            while True:
+                candidate = destination_folder / f"{original.stem} ({number}){original.suffix}"
+                if not candidate.exists():
+                    break
+                number += 1
+        safe_candidate = _guard_path(str(candidate), must_exist=False)
+        if isinstance(safe_candidate, dict):
+            return None, safe_candidate
+        candidate = safe_candidate
+        plan.append((source, candidate))
+    return folder, plan
+
+
+def action_preview_organize_files(target: str) -> dict:
+    """Show where direct child files would go; this action never moves files."""
+    folder, result = _organization_plan(target)
+    if isinstance(result, dict):
+        return result
+    return {
+        "ok": True,
+        "preview_only": True,
+        "path": str(folder),
+        "count": len(result),
+        "items": [{"from": str(src), "to": str(dst)} for src, dst in result],
+        "note": "Preview only. No files or folders were changed.",
+    }
+
+
+def action_organize_files(target: str) -> dict:
+    """Move direct child files into type folders after server approval.
+
+    Hidden files and subfolders are left alone. Existing names are preserved
+    by adding a numeric suffix; nothing is overwritten or deleted.
+    """
+    folder, result = _organization_plan(target)
+    if isinstance(result, dict):
+        return result
+
+    moved: list[dict[str, str]] = []
+    failed: list[dict[str, str]] = []
+    for source, planned in result:
+        try:
+            planned.parent.mkdir(parents=True, exist_ok=True)
+            safe_parent = _guard_path(str(planned.parent))
+            if isinstance(safe_parent, dict):
+                raise PermissionError(safe_parent["error"])
+            # Recalculate in case a destination was added after preview.
+            destination = safe_parent / planned.name
+            if destination.exists():
+                original = Path(source.name)
+                number = 1
+                while True:
+                    destination = planned.parent / f"{original.stem} ({number}){original.suffix}"
+                    if not destination.exists():
+                        break
+                    number += 1
+            shutil.move(str(source), str(destination))
+            moved.append({"from": str(source), "to": str(destination)})
+        except OSError as exc:
+            failed.append({"from": str(source), "to": str(planned), "error": str(exc)})
+    return {
+        "ok": not failed,
+        "path": str(folder),
+        "moved_count": len(moved),
+        "moved": moved,
+        "failed": failed,
+    }
+
+
 def action_create_folder(target: str) -> dict:
     """Create a folder (parents included) inside the allowed user folders."""
     guard = _guard_path(target, must_exist=False)
@@ -586,6 +706,192 @@ def action_run_command(target: str) -> dict:
             "stderr": (r.stderr or "")[:2000]}
 
 
+# ------------------------------------------------------- window management
+def _user32():
+    """user32 handle with HWND-safe argtypes (plain ints truncate on 64-bit)."""
+    import ctypes
+    from ctypes import wintypes
+
+    u = ctypes.windll.user32
+    u.EnumWindows.argtypes = (ctypes.c_void_p, wintypes.LPARAM)
+    u.EnumWindows.restype = wintypes.BOOL
+    u.IsWindow.argtypes = (wintypes.HWND,)
+    u.IsWindow.restype = wintypes.BOOL
+    u.IsWindowVisible.argtypes = (wintypes.HWND,)
+    u.IsWindowVisible.restype = wintypes.BOOL
+    u.IsIconic.argtypes = (wintypes.HWND,)
+    u.IsIconic.restype = wintypes.BOOL
+    u.IsZoomed.argtypes = (wintypes.HWND,)
+    u.IsZoomed.restype = wintypes.BOOL
+    u.GetWindowTextLengthW.argtypes = (wintypes.HWND,)
+    u.GetWindowTextLengthW.restype = ctypes.c_int
+    u.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    u.GetWindowTextW.restype = ctypes.c_int
+    u.GetWindowThreadProcessId.argtypes = (
+        wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    u.GetWindowThreadProcessId.restype = wintypes.DWORD
+    u.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+    u.ShowWindow.restype = wintypes.BOOL
+    u.SetForegroundWindow.argtypes = (wintypes.HWND,)
+    u.SetForegroundWindow.restype = wintypes.BOOL
+    u.GetForegroundWindow.argtypes = ()
+    u.GetForegroundWindow.restype = wintypes.HWND
+    u.PostMessageW.argtypes = (
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    u.PostMessageW.restype = wintypes.BOOL
+    return u
+
+
+def _iter_windows() -> list[dict]:
+    """Visible top-level windows with a title: [{hwnd, title, pid}]."""
+    import ctypes
+    from ctypes import wintypes
+
+    u = _user32()
+    found: list[dict] = []
+    enum_cb = ctypes.WINFUNCTYPE(
+        wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _on_window(hwnd, _lparam):
+        length = u.GetWindowTextLengthW(hwnd)
+        if u.IsWindowVisible(hwnd) and length > 0:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            u.GetWindowTextW(hwnd, buf, len(buf))
+            pid = wintypes.DWORD(0)
+            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            found.append({"hwnd": int(hwnd), "title": buf.value,
+                          "pid": int(pid.value)})
+        return True
+
+    u.EnumWindows(enum_cb(_on_window), 0)
+    return found
+
+
+def _process_name(pid: int) -> str:
+    """Image name for a PID via QueryFullProcessImageNameW (no psutil)."""
+    if not IS_WINDOWS or pid <= 0:
+        return ""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.argtypes = (
+        wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD))
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFO
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(260)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf,
+                                               ctypes.byref(size)):
+            return buf.value.rsplit("\\", 1)[-1]
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _resolve_window(target: str) -> tuple[int | None, dict]:
+    """Match ONE visible window by title substring (case-insensitive).
+
+    Ambiguity and misses never act — the operator gets the candidate
+    list and must narrow the target (honest, no guessing).
+    """
+    if not IS_WINDOWS:
+        return None, {"ok": False, "error": "only supported on Windows"}
+    needle = (target or "").strip().lower()
+    if not needle:
+        return None, {"ok": False,
+                      "error": "empty window title — run list_windows first"}
+    matches = [w for w in _iter_windows() if needle in w["title"].lower()]
+    if not matches:
+        titles = [w["title"] for w in _iter_windows()][:15]
+        return None, {"ok": False,
+                      "error": f"no visible window matches '{target}'",
+                      "visible_windows": titles}
+    if len(matches) > 1:
+        return None, {"ok": False,
+                      "error": (f"{len(matches)} windows match '{target}' "
+                                "— narrow the title"),
+                      "matches": [{"title": w["title"], "pid": w["pid"]}
+                                  for w in matches[:10]]}
+    return matches[0]["hwnd"], {"ok": True, "window": matches[0]}
+
+
+def action_list_windows(target: str = "") -> dict:
+    """List visible top-level windows with title, process and pid."""
+    if not IS_WINDOWS:
+        return {"ok": False, "error": "only supported on Windows"}
+    windows = _iter_windows()
+    for w in windows:
+        w["process"] = _process_name(w["pid"])
+    return {"ok": True, "count": len(windows), "windows": windows}
+
+
+def action_focus_window(target: str) -> dict:
+    """Bring ONE window to the foreground (restores it if minimized)."""
+    hwnd, base = _resolve_window(target)
+    if hwnd is None:
+        return base
+    u = _user32()
+    if u.IsIconic(hwnd):
+        u.ShowWindow(hwnd, 9)  # SW_RESTORE
+    u.SetForegroundWindow(hwnd)
+    time.sleep(0.15)
+    focused = bool(u.GetForegroundWindow() == hwnd)
+    result = {"ok": focused, "window": base["window"]["title"]}
+    if not focused:
+        result["error"] = ("window restored but Windows denied foreground "
+                           "focus (OS foreground-lock — click it once)")
+    return result
+
+
+def action_minimize_window(target: str) -> dict:
+    """Minimize ONE window; verifies the minimized state honestly."""
+    hwnd, base = _resolve_window(target)
+    if hwnd is None:
+        return base
+    u = _user32()
+    u.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+    time.sleep(0.1)
+    return {"ok": bool(u.IsIconic(hwnd)), "window": base["window"]["title"]}
+
+
+def action_maximize_window(target: str) -> dict:
+    """Maximize ONE window; verifies the maximized state honestly."""
+    hwnd, base = _resolve_window(target)
+    if hwnd is None:
+        return base
+    u = _user32()
+    u.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+    time.sleep(0.1)
+    return {"ok": bool(u.IsZoomed(hwnd)), "window": base["window"]["title"]}
+
+
+def action_close_window(target: str) -> dict:
+    """Ask ONE window to close gracefully (WM_CLOSE), then verify."""
+    hwnd, base = _resolve_window(target)
+    if hwnd is None:
+        return base
+    u = _user32()
+    title = base["window"]["title"]
+    if not u.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE
+        return {"ok": False, "window": title, "error": "PostMessageW failed"}
+    for _ in range(20):  # up to ~2s for a graceful close
+        time.sleep(0.1)
+        if not u.IsWindow(hwnd):
+            return {"ok": True, "window": title, "closed": True}
+    return {"ok": False, "window": title, "closed": False,
+            "error": ("window still open after 2s — the app may be asking "
+                      "to save; close it manually or approve close_app")}
+
+
 ACTIONS = {
     "system_info": lambda t: action_system_info(),
     "list_apps": lambda t: action_list_apps(),
@@ -597,6 +903,8 @@ ACTIONS = {
     "list_dir": action_list_dir,
     "read_file": action_read_file,
     "search_files": action_search_files,
+    "preview_organize_files": action_preview_organize_files,
+    "organize_files": action_organize_files,
     "create_folder": action_create_folder,
     "move_file": action_move_file,
     "copy_file": action_copy_file,
@@ -604,6 +912,12 @@ ACTIONS = {
     "open_url": action_open_url,
     "close_app": action_close_app,
     "run_command": action_run_command,
+    # window management (title substring match, never guesses)
+    "list_windows": lambda t: action_list_windows(),
+    "focus_window": action_focus_window,
+    "minimize_window": action_minimize_window,
+    "maximize_window": action_maximize_window,
+    "close_window": action_close_window,
 }
 
 

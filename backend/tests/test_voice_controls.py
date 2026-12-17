@@ -6,15 +6,27 @@ deliberate connection-refused honesty check on port 9.
 """
 from __future__ import annotations
 
+import base64
 import json
 import sys
 from pathlib import Path
+
+import pytest
 
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT / "desktop") not in sys.path:
     sys.path.insert(0, str(_ROOT / "desktop"))
 
 import voice  # noqa: E402  (path setup must precede import)
+
+
+@pytest.fixture(autouse=True)
+def _clean_engine_state():
+    """Har test ke baad engine/process/flags taaki koi state na leak ho."""
+    yield
+    voice.close_engine()
+    voice._SPEECH_PROCESS = None
+    voice._CTRL.update({"muted": False, "ptt": False, "quit": False})
 
 
 def test_mute_toggle_and_ptt_flags():
@@ -38,6 +50,68 @@ def test_mute_toggle_and_ptt_flags():
 
 def test_quit_listener_sets_flag():
     voice._CTRL["quit"] = False
+
+
+def test_stop_speaking_terminates_only_active_process():
+    class FakeProcess:
+        def __init__(self, returncode=None):
+            self.returncode = returncode
+            self.terminated = False
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.terminated = True
+            self.returncode = -15
+
+    active = FakeProcess()
+    voice._SPEECH_PROCESS = active
+    assert voice.stop_speaking() is True
+    assert active.terminated is True
+
+    finished = FakeProcess(returncode=0)
+    voice._SPEECH_PROCESS = finished
+    assert voice.stop_speaking() is False
+    assert finished.terminated is False
+    voice._SPEECH_PROCESS = None
+
+
+def test_speak_tracks_and_clears_process(monkeypatch, tmp_path):
+    class FakeProcess:
+        returncode = None
+
+        def wait(self, timeout=None):
+            self.returncode = 0
+            return 0
+
+        def poll(self):
+            return self.returncode
+
+    fake = FakeProcess()
+    monkeypatch.setattr(voice, "IS_WINDOWS", True)
+    monkeypatch.setattr(voice, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(voice.subprocess, "Popen", lambda *a, **k: fake)
+    voice._SPEECH_PROCESS = None
+
+    voice.speak("Jarvis is ready")
+
+    assert voice._SPEECH_PROCESS is None
+    assert (tmp_path / "_say.txt").read_text(encoding="utf-8") == "Jarvis is ready"
+
+
+def test_stop_speech_hotkey_is_registered(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    registered = {}
+    fake_keyboard = SimpleNamespace(
+        add_hotkey=lambda key, callback: registered.__setitem__(key, callback)
+    )
+    monkeypatch.setitem(sys.modules, "keyboard", fake_keyboard)
+
+    assert voice.install_hotkeys("http://127.0.0.1:9", "unused-test-token") is True
+    assert registered["ctrl+alt+s"] is voice.stop_speaking
     voice.quit_listener()
     assert voice._CTRL["quit"] is True
     voice._CTRL["quit"] = False
@@ -186,3 +260,221 @@ def test_local_never_steals_business_questions():
     assert r is None
     r = voice.local_command("create a task for the weekly report", "en-US")
     assert r is None
+
+
+# ------------------------------------------------------- persistent TTS engine
+class _FakeBridge:
+    """Scripted _EngineBridge stand-in — unit tests me koi PowerShell nahi.
+
+    script: request() ko di gayi raw responses ki queue (None = death).
+    Bina script ke standard responses milte hain.
+    """
+
+    def __init__(self, script=None, spawn_fail=False):
+        self.script = list(script or [])
+        self.spawn_fail = spawn_fail
+        self.sent: list[str] = []
+        self.alive = False                   # start tak dead (real jaisa)
+        self.started = False
+        self.closed = False
+
+    def start(self, timeout=6.0):
+        if self.spawn_fail:
+            raise RuntimeError("spawn failed")
+        self.started = True
+        self.alive = True
+
+    def request(self, command, expect, timeout=3.0):
+        self.sent.append(command)
+        if not self.alive:
+            return None
+        if self.script:
+            item = self.script.pop(0)
+            if item is None:
+                self.alive = False
+                return None
+            return item
+        if command == "STATE":
+            return "STATE Ready"
+        if command.startswith("SAY"):
+            return "SAYING Speaking"
+        return f"{command.split(' ', 1)[0]} OK"
+
+    def close(self):
+        self.closed = True
+        self.alive = False
+
+
+def _engine_with(monkeypatch, bridge):
+    monkeypatch.setattr(voice, "_EngineBridge", lambda: bridge)
+    return voice.TTSEngine()
+
+
+def test_tts_engine_start_applies_settings_and_speaks_base64(monkeypatch):
+    bridge = _FakeBridge()
+    engine = _engine_with(monkeypatch, bridge)
+
+    assert engine.start() is True
+    assert bridge.started is True
+    # saved settings live apply hoti hain (defaults: rate 0, volume 100)
+    assert bridge.sent[:2] == ["RATE 0", "VOLUME 100"]
+
+    assert engine.speak("Hello World") is True
+    say = bridge.sent[2]
+    assert say.startswith("SAY ")
+    payload = say.split(" ", 1)[1]
+    assert base64.b64decode(payload).decode("utf-8") == "Hello World"
+    # playback completion tak STATE polls hue
+    assert bridge.sent.count("STATE") >= 1
+
+
+def test_tts_engine_grace_waits_out_ready_race(monkeypatch):
+    # SAPI SAY ke turant baad Ready dikha sakta hai — engine ko jaldi
+    # "done" nahi maanna chahiye jab tak busy state na dikhe.
+    bridge = _FakeBridge()
+    engine = _engine_with(monkeypatch, bridge)
+    engine.start()
+    # script SIRF speak phase ke liye (start ke RATE/VOLUME nahi chupata)
+    bridge.script = [
+        "SAYING Speaking",  # SAY ka response
+        "STATE Ready",      # race: abhi shuru nahi hua
+        "STATE Ready",      # grace ke andar
+        "STATE Speaking",   # asli playback
+        "STATE Ready",      # khatam
+    ]
+    assert engine.speak("short line") is True
+    # 2 Ready ke baad wapas busy state tak pohnchna pada (jaldi return nahi)
+    assert bridge.sent.count("STATE") >= 4
+    assert not bridge.script, "scripted states should be consumed in order"
+
+
+def test_tts_engine_spawn_fail_backs_off(monkeypatch):
+    bridge = _FakeBridge(spawn_fail=True)
+    engine = _engine_with(monkeypatch, bridge)
+
+    assert engine.start() is False
+    assert engine.last_error
+    assert engine.speak("hello") is False   # fallback signal, no crash
+    # 60s cooldown: foran retry bhi spawn nahi karega
+    assert engine.ensure() is False
+    assert bridge.started is False
+
+
+def test_tts_engine_dead_midplayback_marks_dead(monkeypatch):
+    bridge = _FakeBridge()
+    engine = _engine_with(monkeypatch, bridge)
+    engine.start()
+    bridge.script = ["SAYING Speaking", None]   # STATE = engine death
+
+    assert engine.speak("some text that was going to play") is False
+    assert bridge.closed is True             # honest cleanup on death
+    # 5s respawn back-off: turant dobara spawn nahi
+    assert engine.ensure() is False
+
+
+def test_voice_settings_clamp_persist_and_bump(monkeypatch, tmp_path):
+    monkeypatch.setattr(voice, "VOICE_SETTINGS_PATH",
+                        tmp_path / "voice_settings.json")
+
+    # corrupt file -> honest defaults
+    voice.VOICE_SETTINGS_PATH.write_text("{not json", encoding="utf-8")
+    assert voice.load_voice_settings() == {"rate": 0, "volume": 100}
+
+    # clamp on save
+    saved = voice.save_voice_settings({"rate": 99, "volume": -5})
+    assert saved == {"rate": 10, "volume": 0}
+    assert voice.load_voice_settings() == saved
+
+    # persist + bump + clamp at the edge
+    assert voice.bump_voice_setting("rate", 1) == 10   # 10 + 1 -> clamped 10
+    assert voice.load_voice_settings()["rate"] == 10
+    assert voice.bump_voice_setting("volume", -10) == 0
+    assert voice.bump_voice_setting("nope", 1) is None
+
+
+def test_speak_falls_back_to_legacy(monkeypatch):
+    calls = []
+    monkeypatch.setattr(voice, "init_engine", lambda: None)
+    monkeypatch.setattr(voice, "_legacy_speak",
+                        lambda text, v=None: calls.append(text))
+    voice.speak("Jarvis is ready")
+    assert calls == ["Jarvis is ready"]
+
+    # engine maujood ho lekin bolna fail kare -> phir bhi legacy
+    class BrokenEngine:
+        def speak(self, text):
+            return False
+    monkeypatch.setattr(voice, "init_engine", lambda: BrokenEngine())
+    voice.speak("second reply")
+    assert calls == ["Jarvis is ready", "second reply"]
+
+
+def test_stop_pause_resume_gates(monkeypatch):
+    bridge = _FakeBridge()                    # default state: Ready
+    engine = _engine_with(monkeypatch, bridge)
+    engine.start()
+    bridge.sent.clear()
+
+    # Ready par kuch nahi rukta (honest gate)
+    assert engine.stop() is False
+    assert engine.pause() is False
+    assert "STOP" not in bridge.sent and "PAUSE" not in bridge.sent
+
+    # Speaking par stop/pause kaam karte hain
+    bridge.script = ["STATE Speaking", "STOPPED",
+                     "STATE Speaking", "PAUSED"]
+    assert engine.stop() is True
+    assert "STOP" in bridge.sent
+    assert engine.pause() is True
+    assert "PAUSE" in bridge.sent
+
+    # Paused par resume; Speaking par resume nahi
+    bridge.script = ["STATE Speaking"]
+    assert engine.resume() is False
+    bridge.script = ["STATE Paused"]
+    assert engine.resume() is True
+    assert "RESUME" in bridge.sent
+
+
+def test_local_voice_control_phrases(monkeypatch, tmp_path):
+    monkeypatch.setattr(voice, "VOICE_SETTINGS_PATH",
+                        tmp_path / "voice_settings.json")
+    stopped = []
+    monkeypatch.setattr(voice, "stop_speaking",
+                        lambda: stopped.append(1) or True)
+
+    # stop phrases hamesha local (business ho ya na ho)
+    r = voice.local_command("stop speaking please", "en-US")
+    assert r and "stop" in r.lower()
+    r = voice.local_command("ruk jao", "en-US")
+    assert r
+    assert stopped == [1, 1]
+
+    # speed/volume local sirf tab jab business word NA ho
+    r = voice.local_command("tez bolo", "en-US")
+    assert r and "speed" in r.lower()
+    r = voice.local_command("volume up", "en-US")
+    assert r and "volume" in r.lower()
+    assert voice.load_voice_settings() == {"rate": 1, "volume": 100}
+
+    # business question kabhi chori nahi — server ko jati hai
+    r = voice.local_command("volume up for the invoice summary", "en-US")
+    assert r is None
+
+
+def test_engine_singleton_lifecycle(monkeypatch):
+    bridge = _FakeBridge()
+    monkeypatch.setattr(voice, "_EngineBridge", lambda: bridge)
+
+    e1 = voice.init_engine()
+    assert e1 is not None
+    e2 = voice.init_engine()
+    assert e2 is e1                        # reuse, no second process
+
+    voice.close_engine()
+    assert voice._ENGINE is None
+
+    e3 = voice.init_engine()
+    assert e3 is not None and e3 is not e1  # fresh after close
+    voice.close_engine()
+    assert bridge.closed is True

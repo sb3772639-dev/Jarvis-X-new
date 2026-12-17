@@ -485,6 +485,8 @@ DESKTOP_ACTION_CATALOG: dict[str, str] = {
     "list_dir": "List the contents of a folder",
     "read_file": "Read a text file",
     "search_files": "Search files by name pattern",
+    "preview_organize_files": "Preview extension-based folders for files",
+    "organize_files": "Organize top-level files by type (approval required)",
     "create_folder": "Create a new folder",
     "move_file": "Move a file or folder",
     "copy_file": "Copy a file or folder",
@@ -492,6 +494,11 @@ DESKTOP_ACTION_CATALOG: dict[str, str] = {
     "open_url": "Open a URL in the default browser",
     "close_app": "Close an application",
     "run_command": "Run an approved terminal command",
+    "list_windows": "List visible windows (title / process / pid)",
+    "focus_window": "Bring a window to the foreground by title",
+    "minimize_window": "Minimize a window by title",
+    "maximize_window": "Maximize a window by title",
+    "close_window": "Close a window gracefully by title (WM_CLOSE)",
 }
 
 

@@ -34,12 +34,15 @@ Usage
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import logging
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -118,11 +121,14 @@ _ensure_file_logging()
 # Tray + global hotkeys make the listener controllable WITHOUT the AI:
 #   Ctrl+Alt+M          mute / unmute the mic
 #   Ctrl+Alt+T          push-to-talk (next command needs no wake word)
+#   Ctrl+Alt+S          stop current speech playback
 #   Ctrl+Alt+Shift+E    emergency stop (ACTIVATE only — unlock = dashboard)
 # Everything degrades honestly: missing lib -> logged once, loop keeps running.
 _CTRL = {"muted": False, "ptt": False, "quit": False}
 HISTORY_PATH = CONFIG_DIR / "voice_history.jsonl"
 _TRAY_REF: dict = {}
+_SPEECH_LOCK = threading.Lock()
+_SPEECH_PROCESS: subprocess.Popen | None = None
 
 
 def toggle_mute() -> None:
@@ -134,10 +140,11 @@ def toggle_mute() -> None:
 
 def request_ptt() -> None:
     if _CTRL["muted"]:
-        logger.info("push-to-talk ignored — mic is muted")
+        logger.info("push-to-talk ignored - mic is muted")
         return
+    stop_speaking()     # dabate hi jo bol rahi hai TTS ruk jaye
     _CTRL["ptt"] = True
-    logger.info("push-to-talk armed — next cycle records without wake word")
+    logger.info("push-to-talk armed - next cycle records without wake word")
 
 
 def quit_listener() -> None:
@@ -149,6 +156,25 @@ def quit_listener() -> None:
             icon.stop()
         except Exception:  # noqa: BLE001 — icon thread already gone
             pass
+
+
+def stop_speaking() -> bool:
+    """Bol rahi TTS roko (engine + legacy dono) — True agar kuch ruka."""
+    stopped = False
+    engine = _ENGINE
+    if engine is not None and engine.stop():
+        stopped = True
+    with _SPEECH_LOCK:
+        process = _SPEECH_PROCESS
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+                stopped = True
+            except OSError as exc:
+                logger.warning("could not stop speech playback: %s", exc)
+    if stopped:
+        logger.info("speech playback stopped by user")
+    return stopped
 
 
 def post_emergency_stop(server: str, token: str,
@@ -213,6 +239,7 @@ def install_hotkeys(server: str, token: str) -> bool:
     try:
         keyboard.add_hotkey("ctrl+alt+m", toggle_mute)
         keyboard.add_hotkey("ctrl+alt+t", request_ptt)
+        keyboard.add_hotkey("ctrl+alt+s", stop_speaking)
 
         def _estop() -> None:
             result = post_emergency_stop(server, token, "keyboard hotkey")
@@ -221,6 +248,7 @@ def install_hotkeys(server: str, token: str) -> bool:
 
         keyboard.add_hotkey("ctrl+alt+shift+e", _estop)
         logger.info("hotkeys armed: Ctrl+Alt+M mute · Ctrl+Alt+T talk · "
+                    "Ctrl+Alt+S stop speech · "
                     "Ctrl+Alt+Shift+E emergency stop")
         return True
     except Exception as exc:  # noqa: BLE001
@@ -266,6 +294,20 @@ def start_tray(server: str, token: str) -> bool:
                              lambda icon, item: toggle_mute()),
             pystray.MenuItem("Push to talk now (Ctrl+Alt+T)",
                              lambda icon, item: request_ptt()),
+            pystray.MenuItem("Stop speaking (Ctrl+Alt+S)",
+                             lambda icon, item: stop_speaking()),
+            pystray.MenuItem("Pause speaking",
+                             lambda icon, item: _tts_engine_call("pause")),
+            pystray.MenuItem("Resume speaking",
+                             lambda icon, item: _tts_engine_call("resume")),
+            pystray.MenuItem("Voice faster",
+                             lambda icon, item: _tts_bump("rate", +1)),
+            pystray.MenuItem("Voice slower",
+                             lambda icon, item: _tts_bump("rate", -1)),
+            pystray.MenuItem("Volume up",
+                             lambda icon, item: _tts_bump("volume", +10)),
+            pystray.MenuItem("Volume down",
+                             lambda icon, item: _tts_bump("volume", -10)),
             pystray.MenuItem("Emergency stop (Ctrl+Alt+Shift+E)", _estop),
             pystray.MenuItem("Open dashboard", _dashboard),
             pystray.MenuItem("Quit", _quit),
@@ -646,6 +688,393 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
 
 
 # ------------------------------------------------------------- speech out
+# ---------------------------------------------------------- TTS engine
+# Persistent PowerShell SAPI engine — ONE process for the whole session,
+# har reply par naya PS process (~1-2s) nahi. Line protocol (stdin ->
+# stdout, ek response line per command), payload base64 (encoding safe):
+#   SAY <base64>  -> "SAYING <state>" | "ERR ..."
+#   STATE         -> "STATE Ready|Speaking|Paused"
+#   PAUSE/RESUME  -> "PAUSED" / "RESUMED"
+#   STOP          -> "STOPPED"      RATE/VOLUME <n> -> "RATE/VOLUME <n>"
+#   QUIT          -> "BYE"
+# Engine start par ek "READY" banner. PS gotcha: switch ke andar `break`
+# while KO nahi todata — isliye $running quit flag hai.
+ENGINE_PS = """[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+function Send($m) { [Console]::Out.WriteLine($m); [Console]::Out.Flush() }
+Send "READY"
+$running = $true
+while ($running) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  $i = $line.IndexOf(' ')
+  if ($i -lt 0) { $cmd = $line; $arg = "" } else { $cmd = $line.Substring(0,$i); $arg = $line.Substring($i+1) }
+  switch ($cmd) {
+    "SAY" {
+      try {
+        $bytes = [Convert]::FromBase64String($arg)
+        $text = [Text.Encoding]::UTF8.GetString($bytes)
+        [void]$s.SpeakAsync($text)
+        Send ("SAYING " + $s.State)
+      } catch { Send "ERR bad payload" }
+    }
+    "STATE" { Send ("STATE " + $s.State) }
+    "PAUSE" { $s.Pause(); Send "PAUSED" }
+    "RESUME" { $s.Resume(); Send "RESUMED" }
+    "STOP" { $s.SpeakAsyncCancelAll(); Send "STOPPED" }
+    "RATE" { try { $s.Rate = [int]$arg; Send ("RATE " + $s.Rate) } catch { Send "ERR bad rate" } }
+    "VOLUME" { try { $s.Volume = [int]$arg; Send ("VOLUME " + $s.Volume) } catch { Send "ERR bad volume" } }
+    "QUIT" { Send "BYE"; $running = $false }
+    default { Send "ERR unknown" }
+  }
+}
+$s.Dispose()
+"""
+
+VOICE_SETTINGS_PATH = CONFIG_DIR / "voice_settings.json"
+_VOICE_SETTINGS_DEFAULTS = {"rate": 0, "volume": 100}
+_SETTINGS_BOUNDS = {"rate": (-10, 10), "volume": (0, 100)}
+_ENGINE_SPAWN_COOLDOWN = 60.0     # spawn-fail: itni der dobara mat try
+_ENGINE_RESPAWN_BACKOFF = 5.0     # crash: itni der baad respawn
+_STATE_POLL_S = 0.2
+_READY_GRACE_S = 0.6              # Ready-right-after-SAY race ke liye
+
+
+def load_voice_settings() -> dict:
+    """Saved TTS rate/volume; corrupt/missing file -> honest defaults."""
+    settings = dict(_VOICE_SETTINGS_DEFAULTS)
+    try:
+        if VOICE_SETTINGS_PATH.exists():
+            data = json.loads(VOICE_SETTINGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for key, default in _VOICE_SETTINGS_DEFAULTS.items():
+                    lo, hi = _SETTINGS_BOUNDS[key]
+                    try:
+                        settings[key] = max(lo, min(hi, int(data.get(key,
+                                                                  default))))
+                    except (TypeError, ValueError):
+                        settings[key] = default
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("voice settings unreadable (%s) - using defaults", exc)
+    return settings
+
+
+def save_voice_settings(settings: dict) -> dict:
+    """Clamp + persist (atomic-ish: best effort, honest log on failure)."""
+    clean = dict(_VOICE_SETTINGS_DEFAULTS)
+    for key, default in _VOICE_SETTINGS_DEFAULTS.items():
+        lo, hi = _SETTINGS_BOUNDS[key]
+        try:
+            clean[key] = max(lo, min(hi, int(settings.get(key, default))))
+        except (TypeError, ValueError):
+            clean[key] = default
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        VOICE_SETTINGS_PATH.write_text(json.dumps(clean), encoding="utf-8")
+    except OSError as exc:
+        logger.warning("could not save voice settings (%s)", exc)
+    return clean
+
+
+def bump_voice_setting(key: str, delta: int) -> int | None:
+    """Ek setting up/down (tray/voice phrase) — nayi value return."""
+    if key not in _SETTINGS_BOUNDS:
+        return None
+    settings = load_voice_settings()
+    settings[key] = settings[key] + delta
+    return save_voice_settings(settings)[key]
+
+
+class _EngineBridge:
+    """PowerShell process + reader thread jo stdout lines queue me dalti hai."""
+
+    def __init__(self) -> None:
+        self._proc: subprocess.Popen | None = None
+        self._lines: queue.Queue = queue.Queue()
+        self._tx = threading.Lock()
+
+    @property
+    def alive(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def start(self, timeout: float = 6.0) -> None:
+        script = CONFIG_DIR / "tts_engine.ps1"
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        script.write_text(ENGINE_PS, encoding="utf-8")
+        self._proc = subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive",
+             "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        proc = self._proc
+
+        def _pump() -> None:
+            try:
+                for line in proc.stdout:
+                    self._lines.put(line.rstrip("\r\n"))
+            except Exception:  # noqa: BLE001 - process gone
+                pass
+            self._lines.put("__EOF__")
+
+        threading.Thread(target=_pump, daemon=True).start()
+        banner = self._wait("READY", timeout)
+        if banner is None:
+            self.close()
+            raise RuntimeError("TTS engine gave no READY banner")
+
+    def _wait(self, expect: str, timeout: float) -> str | None:
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            try:
+                line = self._lines.get(timeout=min(remaining, 0.5))
+            except queue.Empty:
+                if not self.alive:
+                    return None
+                continue
+            if line == "__EOF__":
+                return None
+            if line.startswith(expect):
+                return line
+            # stale/unsolicited line — drop it and keep waiting
+
+    def request(self, command: str, expect: str,
+                timeout: float = 3.0) -> str | None:
+        """Command bhejo + matching response wait karo (tx-serialized)."""
+        if not self.alive:
+            return None
+        with self._tx:
+            while True:                     # purana pending response hatao
+                try:
+                    self._lines.get_nowait()
+                except queue.Empty:
+                    break
+            try:
+                self._proc.stdin.write(command + "\n")
+                self._proc.stdin.flush()
+            except OSError:
+                return None
+            return self._wait(expect, timeout)
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None and proc.stdin:
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+        except OSError:
+            pass
+
+
+class TTSEngine:
+    """Persistent SAPI engine — honest failure → caller legacy fallback."""
+
+    def __init__(self) -> None:
+        self._bridge = _EngineBridge()
+        self._settings = load_voice_settings()
+        self._applied = dict(self._settings)
+        self._was_ready = False
+        self._next_retry = 0.0
+        self._next_respawn = 0.0
+        self.last_error = ""
+
+    @property
+    def healthy(self) -> bool:
+        return self._bridge.alive
+
+    def start(self) -> bool:
+        if self._bridge.alive:
+            return True
+        try:
+            self._bridge.start()
+            self._apply_settings()
+            self._was_ready = True
+            self.last_error = ""
+            logger.info("TTS engine ready (rate=%s volume=%s)",
+                        self._settings["rate"], self._settings["volume"])
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = str(exc)
+            self._was_ready = False
+            self._next_retry = time.monotonic() + _ENGINE_SPAWN_COOLDOWN
+            logger.warning("TTS engine start failed (%s) - one-shot "
+                           "fallback for %ds", exc, int(_ENGINE_SPAWN_COOLDOWN))
+            self._bridge.close()
+            return False
+
+    def ensure(self) -> bool:
+        """Engine usable? (alive, ya cooldown ke baad respawn)."""
+        if self._bridge.alive:
+            return True
+        cooldown = (self._next_respawn if self._was_ready
+                    else self._next_retry)
+        if time.monotonic() < cooldown:
+            return False
+        return self.start()
+
+    def _mark_dead(self) -> None:
+        self._bridge.close()
+        self._next_respawn = time.monotonic() + _ENGINE_RESPAWN_BACKOFF
+        logger.warning("TTS engine died - respawning in %ds",
+                       int(_ENGINE_RESPAWN_BACKOFF))
+
+    def _apply_settings(self) -> None:
+        for key, value in self._settings.items():
+            if self._bridge.request(f"{key.upper()} {value}",
+                                    expect=f"{key.upper()}",
+                                    timeout=3.0) is None:
+                raise RuntimeError(f"could not apply {key}")
+
+    def state(self) -> str:
+        line = self._bridge.request("STATE", expect="STATE", timeout=3.0)
+        if line is None:
+            self._mark_dead()
+            return ""
+        return line.split(" ", 1)[1].strip() if " " in line else ""
+
+    def speak(self, text: str) -> bool:
+        """Block jab tak playback na khatam ho; fail par False (fallback)."""
+        if not text:
+            return True
+        if not self.ensure():
+            return False
+        payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        response = self._bridge.request(f"SAY {payload}", expect="SAYING",
+                                        timeout=5.0)
+        if response is None or response.startswith("ERR"):
+            self._mark_dead()
+            return False
+        # STATE-poll till Ready. Grace: SAPI SAY ke turant baad Ready
+        # dikha sakta hai (race) — Ready streak (>= GRACE) tabhi maano
+        # jab busy state na dekhi ho.
+        deadline = time.monotonic() + max(10.0, 8.0 + 0.09 * len(text))
+        ready_streak = 0
+        saw_busy = False
+        while time.monotonic() < deadline:
+            state = self.state()
+            if state == "":
+                return False                    # dead mid-playback
+            if state in ("Speaking", "Paused"):
+                saw_busy = True
+                ready_streak = 0
+                if state == "Paused":
+                    # user ne tray/hotkey se pause kiya — uska haq
+                    deadline = max(deadline, time.monotonic() + 5.0)
+            elif state == "Ready":
+                if saw_busy:
+                    return True
+                ready_streak += 1
+                if ready_streak * _STATE_POLL_S >= _READY_GRACE_S:
+                    return True                 # kabhi busy hi nahi hua
+            time.sleep(_STATE_POLL_S)
+        # deadline: bolna bahut lamba chala — honestly stop + fallback
+        logger.warning("TTS playback deadline hit - stopping engine speech")
+        self._bridge.request("STOP", expect="STOPPED", timeout=2.0)
+        return False
+
+    def stop(self) -> bool:
+        """True sirf tab jab waqai kuch bol raha ho (honest gate)."""
+        if not self._bridge.alive:
+            return False
+        if self.state() not in ("Speaking", "Paused"):
+            return False
+        return self._bridge.request("STOP", expect="STOPPED",
+                                    timeout=2.0) is not None
+
+    def pause(self) -> bool:
+        if not self._bridge.alive or self.state() != "Speaking":
+            return False
+        return self._bridge.request("PAUSE", expect="PAUSED",
+                                    timeout=2.0) is not None
+
+    def resume(self) -> bool:
+        if not self._bridge.alive or self.state() != "Paused":
+            return False
+        return self._bridge.request("RESUME", expect="RESUMED",
+                                    timeout=2.0) is not None
+
+    def apply_setting(self, key: str, value: int) -> bool:
+        if key not in _SETTINGS_BOUNDS:
+            return False
+        lo, hi = _SETTINGS_BOUNDS[key]
+        value = max(lo, min(hi, int(value)))
+        self._applied[key] = value
+        if self._bridge.alive:
+            line = self._bridge.request(f"{key.upper()} {value}",
+                                        expect=f"{key.upper()}",
+                                        timeout=3.0)
+            if line is None:
+                self._mark_dead()
+                return False
+        return True
+
+    def close(self) -> None:
+        if self._bridge.alive:
+            try:
+                self._bridge.request("QUIT", expect="BYE", timeout=2.0)
+            except Exception:  # noqa: BLE001 - best effort shutdown
+                pass
+        self._bridge.close()
+
+
+_ENGINE: TTSEngine | None = None
+_ENGINE_LOCK = threading.Lock()
+
+
+def init_engine() -> TTSEngine | None:
+    """Shared engine start/reuse; None = cooldown me hai (caller fallback)."""
+    global _ENGINE
+    with _ENGINE_LOCK:
+        if _ENGINE is None:
+            _ENGINE = TTSEngine()
+        if not _ENGINE.ensure():
+            return None
+        return _ENGINE
+
+
+def close_engine() -> None:
+    global _ENGINE
+    with _ENGINE_LOCK:
+        if _ENGINE is not None:
+            _ENGINE.close()
+            _ENGINE = None
+
+
+def _tts_bump(key: str, delta: int) -> int | None:
+    """Setting persist + live apply (tray menu / voice phrase)."""
+    value = bump_voice_setting(key, delta)
+    if value is None:
+        return None
+    engine = _ENGINE
+    if engine is not None:
+        engine.apply_setting(key, value)
+    return value
+
+
+def _tts_engine_call(method: str) -> bool:
+    """Tray se pause/resume — engine off ho toh honest False."""
+    engine = _ENGINE
+    if engine is None:
+        return False
+    return bool(getattr(engine, method)())
+
+
 def _speakable(text: str) -> str:
     """Strip markdown so the voice does not read out 'asterisk asterisk'."""
     text = re.sub(r"[#*_`>~|]", " ", text)
@@ -654,13 +1083,26 @@ def _speakable(text: str) -> str:
 
 
 def speak(text: str, voice: str | None = None) -> None:
-    """Speak with a Windows voice. Offline. Never raises."""
+    """Speak with a Windows voice. Offline. Never raises.
+
+    Pehle persistent engine (0 extra process per reply), warna honest
+    one-shot legacy fallback — valid reply KABHI chup nahi hota.
+    """
     text = _speakable(text or "")
     if not text:
         return
     if not IS_WINDOWS:
         print(text)
         return
+    if voice is None:                     # custom voice = legacy path
+        engine = init_engine()
+        if engine is not None and engine.speak(text):
+            return
+    _legacy_speak(text, voice)
+
+
+def _legacy_speak(text: str, voice: str | None = None) -> None:
+    """One-shot PowerShell SAPI — engine spawn-fail/crash ka fallback."""
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         say_file = CONFIG_DIR / "_say.txt"
@@ -673,13 +1115,30 @@ def speak(text: str, voice: str | None = None) -> None:
             f"$s.Speak([System.IO.File]::ReadAllText('{say_file}',"
             " [System.Text.Encoding]::UTF8))"
         )
-        subprocess.run(
+        process = subprocess.Popen(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-            timeout=60, capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    except Exception as exc:  # noqa: BLE001 â€” a mute speaker must not kill the loop
+        with _SPEECH_LOCK:
+            global _SPEECH_PROCESS
+            _SPEECH_PROCESS = process
+        try:
+            process.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            logger.warning("speech playback timed out; stopping it")
+            if process.poll() is None:
+                process.terminate()
+    except Exception as exc:  # noqa: BLE001 - a mute speaker must not kill the loop
         logger.warning("could not speak (%s)", exc)
         print(text)
+    finally:
+        if "process" in locals():
+            with _SPEECH_LOCK:
+                if _SPEECH_PROCESS is process:
+                    _SPEECH_PROCESS = None
 
 
 def chime() -> None:
@@ -907,8 +1366,43 @@ def local_command(text: str, used_lang: str) -> str | None:
                     return _say_lang(used_lang, f"Opening {label}.",
                                      f"{label} khol raha hoon.")
 
-    # --- chitchat (sirf tab jab command chhoti ho) ------------------
+    # --- voice controls (local, 0 second) --------------------------
+    # Stop HAMESHA local; speed/volume sirf tab jab command business na
+    # ho (warna sawal server ko jana chahiye).
+    if any(p in t for p in ("stop speaking", "stop talking", "ruk jao",
+                            "chup karo", "chup ho jao", "stop audio",
+                            "\u0686\u067e \u06a9\u0631\u0648",
+                            "\u0631\u0648\u06a9 \u062c\u0627\u0624")):
+        stop_speaking()
+        return _say_lang(used_lang, "Stopped.", "Ruk gaya.")
     business = any(w in t for w in _BUSINESS_WORDS)
+    if not business:
+        if any(p in t for p in ("speak faster", "tez bolo", "faster please",
+                                "\u062a\u06cc\u0632 \u0628\u0648\u0644\u0648")):
+            value = _tts_bump("rate", +1)
+            if value is not None:
+                return _say_lang(used_lang, f"Okay - speed is {value}.",
+                                 f"Theek hai - speed ab {value} hai.")
+        if any(p in t for p in ("speak slower", "ahista bolo", "slow down",
+                                "\u0622\u0647\u0633\u062a\u0647 \u0628\u0648\u0644\u0648")):
+            value = _tts_bump("rate", -1)
+            if value is not None:
+                return _say_lang(used_lang, f"Okay - speed is {value}.",
+                                 f"Theek hai - speed ab {value} hai.")
+        if any(p in t for p in ("volume up", "awaaz barhao", "louder",
+                                "\u0622\u0648\u0627\u0632 \u0628\u0691\u0647\u0627\u0624")):
+            value = _tts_bump("volume", +10)
+            if value is not None:
+                return _say_lang(used_lang, f"Okay - volume is {value}.",
+                                 f"Theek hai - volume ab {value} hai.")
+        if any(p in t for p in ("volume down", "awaaz kam karo", "quieter",
+                                "\u0622\u0648\u0627\u0632 \u06a9\u0645 \u06a9\u0631\u0648")):
+            value = _tts_bump("volume", -10)
+            if value is not None:
+                return _say_lang(used_lang, f"Okay - volume is {value}.",
+                                 f"Theek hai - volume ab {value} hai.")
+
+    # --- chitchat (sirf tab jab command chhoti ho) ------------------
     short = len(t) <= 45
     if short and not business:
         if re.search(r"\b(hi|hey|hello|salam|assalam)\b", t) or any(
@@ -1049,6 +1543,7 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
     if with_tray:
         start_tray(server, token)
     if use_tts:
+        init_engine()       # persistent TTS engine (fail = legacy fallback)
         speak("Jarvis is listening.")
         # The greeting contains the wake word â€” its speaker echo would
         # immediately re-trigger detection (observed: wake 5s later).
@@ -1210,6 +1705,7 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
         interrupted = True
         logger.info("stopped by user")
     finally:
+        close_engine()
         try:
             stream.close()
         except Exception:  # noqa: BLE001
@@ -1221,6 +1717,9 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
 # ------------------------------------------------------------- self test
 def self_test() -> int:
     """Verify everything except actual listening, so it is safe to run anywhere."""
+    # INFO logs stderr par gaye toh PowerShell -Command ka exit code 1 ho
+    # jata hai (NativeCommandError cosmetic) — self-test me file log kaafi.
+    logging.disable(logging.INFO)
     ok = True
 
     def check(label: str, fn) -> None:
@@ -1302,12 +1801,27 @@ def self_test() -> int:
             raise RuntimeError("no Windows voice installed")
         return name
 
+    def engine_check() -> str:
+        engine = TTSEngine()
+        try:
+            if not engine.start():
+                raise RuntimeError(engine.last_error or "spawn failed")
+            state = engine.state()
+            if state == "":
+                raise RuntimeError("no STATE response")
+            saved = load_voice_settings()
+            return (f"ready ({state}, rate {saved['rate']}, "
+                    f"volume {saved['volume']})")
+        finally:
+            engine.close()
+
     check("config", cfg_check)
     check("server", server_check)
     check("wake model", model_check)
     check("microphone", mic_check)
     check("transcribe", stt_check)
     check("speak", tts_check)
+    check("tts engine", engine_check)
 
     print("SELF-TEST PASSED" if ok else "SELF-TEST FAILED")
     return 0 if ok else 1
@@ -1369,6 +1883,7 @@ def main(argv: list[str] | None = None) -> int:
             print(reply)
         else:
             speak(reply)
+            close_engine()
         return 0
 
     if not acquire_lock("voice"):

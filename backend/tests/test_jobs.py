@@ -220,9 +220,13 @@ async def test_desktop_actions_endpoint_is_org_scoped_and_honest(client,
                          headers=owner["headers"])
     assert r.status_code == 200, r.text
     data = r.json()
-    assert len(data["actions"]) == 16
+    assert len(data["actions"]) == 23
     assert data["requires_approval"] is True
     assert data["local_policy_can_deny"] is True
+    names = {item["action"] for item in data["actions"]}
+    assert {"preview_organize_files", "organize_files", "list_windows",
+            "focus_window", "minimize_window", "maximize_window",
+            "close_window"} <= names
     # unauthenticated callers get nothing
     r = await client.get("/api/v1/agents/desktop-actions")
     assert r.status_code == 401

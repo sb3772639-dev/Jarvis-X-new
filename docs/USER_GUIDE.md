@@ -330,10 +330,14 @@ Yahan aapki **asli security posture** dikhti hai (real data se):
 |---|---|---|
 | `system_info`, `list_apps` | PC ki maloomat, installed apps | allow |
 | `list_dir`, `search_files` | Folder ki listing, file dhoondhna | allow |
+| `preview_organize_files` | Top-level files ke type-based folders ka preview; koi move nahi | allow |
+| `organize_files` | Top-level files ko extension ke hisaab se folders mein move; hidden files/folders untouched, overwrite nahi | ask |
 | `open_app`, `open_file`, `open_url` | App/file/website kholna | ask |
 | `read_file`, `screenshot` | File parhna, screen shot | ask |
 | `create_folder`, `move_file`, `copy_file` | Folder banana, file move/copy | ask |
 | `close_app`, `type_text` | Band karna, type karna | close=ask, type=**deny** |
+| `list_windows` | Visible windows ki listing (title / process / pid) | allow |
+| `focus_window`, `minimize_window`, `maximize_window`, `close_window` | Window focus/min/max/close — title substring match; multiple match par action nahi (candidates milte hain) | ask |
 | `delete_file`, `run_command` | Delete ya koi command chalana | **deny** (opt-in) |
 
 - **ask** = har baar server approval + aapki local "Allow?" haan chahiye.

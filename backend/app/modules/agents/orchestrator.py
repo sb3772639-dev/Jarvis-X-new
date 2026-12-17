@@ -1155,15 +1155,20 @@ async def t_draft_followup(ctx: ToolContext, who: str, goal: str,
 @tool(
     "computer_control",
     "Request a Windows computer action (open app/file, list or read files, search, "
+    "preview or organize top-level files by type, "
     "move/copy/delete a file, create folder, open URL, close app, run a program, "
-    "screenshot, type text). REQUIRES human approval and a paired desktop agent.",
+    "screenshot, type text, list/focus/minimize/maximize/close a window). "
+    "REQUIRES human approval and a paired desktop agent.",
     _obj({
         "action": {"type": "string", "enum": [
             "system_info", "list_apps",
             "open_app", "open_file", "type_text", "screenshot",
-            "list_dir", "read_file", "search_files", "create_folder",
+            "list_dir", "read_file", "search_files", "preview_organize_files",
+            "organize_files", "create_folder",
             "move_file", "copy_file", "delete_file", "open_url",
             "close_app", "run_command",
+            "list_windows", "focus_window", "minimize_window",
+            "maximize_window", "close_window",
         ]},
         "target": {"type": "string", "description": (
             "Action target. Paths must be inside user folders. For move_file/"
@@ -1451,6 +1456,12 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
             return "draft_followup", {"who": m.group(1).strip(), "goal": goal}
         return None  # no named contact — never invent a recipient
 
+    # Window management: only an explicit "list windows" phrase — a real
+    # focus/close needs the window title as target, which is never guessed.
+    if any(t in g for t in ("list windows", "windows list", "open windows",
+                            "konsi window", "which window", "sari window")):
+        return "computer_control", {"action": "list_windows", "target": ""}
+
     # File/laptop actions: only when the goal names a real path or URL —
     # never guess a target (an empty target would create a useless approval).
     path_m = re.search(
@@ -1461,6 +1472,11 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
         if target.lower().startswith(("http://", "https://")):
             if any(t in g for t in ("open", "visit", "kholo", "website", "url")):
                 return "computer_control", {"action": "open_url", "target": target}
+        elif any(t in g for t in ("organize", "sort files", "arrange files", "file manager", "files ko sort", "files arrange")):
+            action = "preview_organize_files" if any(
+                t in g for t in ("preview", "show plan", "pehle dikhao", "plan batao")
+            ) else "organize_files"
+            return "computer_control", {"action": action, "target": target}
         elif any(t in g for t in ("delete", "remove", "hatao", "mitao")):
             return "computer_control", {"action": "delete_file", "target": target}
         elif any(t in g for t in ("read", "padho", "parho", "dikhao")):
