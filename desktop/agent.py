@@ -1222,6 +1222,14 @@ def autostart_status() -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Windows consoles (cp1252) crash on emoji/Urdu prints with
+    # UnicodeEncodeError — degrade unencodable chars instead of dying
+    # (observed: --pair saved the token then traceback-dumped on ✅).
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(errors="replace")
+        except (AttributeError, OSError, ValueError):  # noqa: S110
+            pass
     parser = _ap.ArgumentParser(description="JARVIS X Windows Desktop Agent")
     parser.add_argument("--server", default="http://localhost:8000")
     parser.add_argument("--token", default="")

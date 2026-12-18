@@ -489,18 +489,21 @@ def test_voice_config_defaults_persist_and_clamp(monkeypatch, tmp_path):
     # defaults first load par hi file me likh jati hain (editable, no hardcode)
     cfg = voice.load_voice_config()
     assert cfg == {"wake_threshold": 0.15, "wake_need": 1,
-                   "stt_language": "en-IN", "ptt_hotkey": "f8"}
+                   "stt_language": "en-IN", "ptt_hotkey": "f8",
+                   "mic_gain_db": 20}
     assert (tmp_path / "voice_config.json").exists()
 
     # user edits respected
     voice.VOICE_CONFIG_PATH.write_text(
         json.dumps({"wake_threshold": 0.4, "wake_need": 3,
-                    "stt_language": "ur-PK", "ptt_hotkey": "ctrl+alt+f8"}),
+                    "stt_language": "ur-PK", "ptt_hotkey": "ctrl+alt+f8",
+                    "mic_gain_db": 12}),
         encoding="utf-8")
     cfg = voice.load_voice_config()
     assert cfg["wake_threshold"] == 0.4 and cfg["wake_need"] == 3
     assert cfg["stt_language"] == "ur-PK"
     assert cfg["ptt_hotkey"] == "ctrl+alt+f8"
+    assert cfg["mic_gain_db"] == 12
 
     # corrupt file -> honest defaults
     voice.VOICE_CONFIG_PATH.write_text("{not json", encoding="utf-8")
@@ -508,9 +511,14 @@ def test_voice_config_defaults_persist_and_clamp(monkeypatch, tmp_path):
 
     # out-of-range -> clamped, not trusted
     voice.VOICE_CONFIG_PATH.write_text(
-        json.dumps({"wake_threshold": 5, "wake_need": 0}), encoding="utf-8")
+        json.dumps({"wake_threshold": 5, "wake_need": 0,
+                    "mic_gain_db": 99}), encoding="utf-8")
     cfg = voice.load_voice_config()
     assert cfg["wake_threshold"] == 0.95 and cfg["wake_need"] == 1
+    assert cfg["mic_gain_db"] == 40.0          # gain bhi clamp hoti hai
+    voice.VOICE_CONFIG_PATH.write_text(
+        json.dumps({"mic_gain_db": -5}), encoding="utf-8")
+    assert voice.load_voice_config()["mic_gain_db"] == 0.0
 
 
 def test_resolve_wake_settings_cli_beats_config(monkeypatch, tmp_path):
@@ -524,7 +532,8 @@ def test_resolve_wake_settings_cli_beats_config(monkeypatch, tmp_path):
     # bina CLI -> config ke values (debug defaults yahin rehte hain)
     s = voice.resolve_wake_settings()
     assert s == {"threshold": 0.4, "patience": 3,
-                 "language": "ur-PK", "ptt_hotkey": "f9"}
+                 "language": "ur-PK", "ptt_hotkey": "f9",
+                 "gain_db": 20}
 
     # explicit CLI flags win over config
     s = voice.resolve_wake_settings(0.15, 1, "en-IN")
@@ -587,3 +596,82 @@ def test_ptt_hotkey_from_config_registered(monkeypatch, tmp_path):
     voice.quit_listener()
     assert voice._CTRL["quit"] is True
     voice._CTRL["quit"] = False
+
+
+# ------------------------------------------------- STEP 1: gain + youtube
+def test_apply_gain_boosts_quiet_and_never_clips(monkeypatch):
+    import numpy as np
+
+    # +20 dB = x10 linear
+    monkeypatch.setattr(voice, "_GAIN_DB", 20.0)
+    monkeypatch.setattr(voice, "_GAIN_FACTOR", 10.0)
+
+    quiet = (np.full(320, 500, dtype=np.int16)).tobytes()
+    out = np.frombuffer(voice._apply_gain(quiet), dtype=np.int16)
+    assert abs(int(out.max()) - 5000) <= 2        # 10x boost, shape same
+
+    # loud chunk par limiter: 30000 * 10 = 300000 -> 32767 par clip-free ruk
+    loud = (np.full(320, 30000, dtype=np.int16)).tobytes()
+    out = np.frombuffer(voice._apply_gain(loud), dtype=np.int16)
+    assert int(out.max()) <= 32767 and int(out.max()) > 30000
+
+    # silence unchanged, gain 0 = passthrough
+    zeros = (np.zeros(320, dtype=np.int16)).tobytes()
+    assert voice._apply_gain(zeros) == zeros
+    monkeypatch.setattr(voice, "_GAIN_FACTOR", 1.0)
+    assert voice._apply_gain(quiet) == quiet
+
+    # set_mic_gain clamp: 99 -> 40, -3 -> 0
+    assert voice.set_mic_gain(99) == 40.0
+    assert voice.set_mic_gain(-3) == 0.0
+    voice.set_mic_gain(0)
+
+
+def test_youtube_query_strips_filler_multilingual():
+    assert voice._youtube_query("play sad song on youtube") == "sad song"
+    assert voice._youtube_query("youtube pe sad song chalao") == "sad song"
+    assert voice._youtube_query("youtube par gaana lagao") == "gaana"
+    assert (voice._youtube_query("play never gonna give you up on youtube")
+            == "never gonna give you up")
+    assert voice._youtube_query("youtube kholo") == ""   # sirf homepage
+
+
+def test_youtube_opens_search_url_without_ytdlp(monkeypatch):
+    opened = []
+    monkeypatch.setattr(voice, "_yt_available", lambda: False)
+    monkeypatch.setattr(voice, "_open_url",
+                        lambda u: (opened.append(u), True)[1])
+
+    r = voice.local_command("play sad song on youtube", "en-US")
+    assert opened and opened[0] == (
+        "https://www.youtube.com/results?search_query=sad+song")
+    assert "sad song" in r
+    # homepage wali command phir bhi homepage kholti hai
+    r2 = voice.local_command("youtube kholo", "en-US")
+    assert opened[-1] == "https://www.youtube.com"
+
+
+def test_youtube_opens_first_video_when_ytdlp_available(monkeypatch):
+    import threading
+
+    opened = []
+    done = threading.Event()
+
+    def fake_open(url):
+        opened.append(url)
+        if url.startswith("https://www.youtube.com/watch"):
+            done.set()
+        return True
+
+    monkeypatch.setattr(voice, "_yt_available", lambda: True)
+    monkeypatch.setattr(voice, "_yt_first_video_id", lambda q: "dQw4w9WgXcQ")
+    monkeypatch.setattr(voice, "_open_url", fake_open)
+
+    r = voice.local_command("youtube pe sad song chalao", "en-US")
+    assert "sad song" in r                      # jawab turant (bina ruke)
+    # pehle search URL TURANT (0s) — user ko results dikhte hain
+    assert opened[0] == (
+        "https://www.youtube.com/results?search_query=sad+song")
+    # phir thread me seedha video tab (gaana khud chal jaye)
+    assert done.wait(2.0)
+    assert opened[1] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"

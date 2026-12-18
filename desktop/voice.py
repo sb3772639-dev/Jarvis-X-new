@@ -356,6 +356,9 @@ VOICE_CONFIG_DEFAULTS: dict = {
     "wake_need": 1,           # debug: 1 hit hi kaafi (pehle 2 in 2.5s)
     "stt_language": "en-IN",  # South Asian accent par Google ka behtar model
     "ptt_hotkey": "f8",       # wake word ke bagair direct test
+    "mic_gain_db": 20,        # software gain (dB) — halki awaaz bhi pakadne
+                              # ke liye; Windows input boost se alag, clip nahi
+                              # hota (per-chunk limiter). 0 = band.
 }
 
 
@@ -386,6 +389,10 @@ def load_voice_config() -> dict:
         cfg["wake_need"] = VOICE_CONFIG_DEFAULTS["wake_need"]
     cfg["stt_language"] = str(cfg.get("stt_language") or "").strip()[:16] or "en-IN"
     cfg["ptt_hotkey"] = str(cfg.get("ptt_hotkey") or "").strip().lower()[:24] or "f8"
+    try:
+        cfg["mic_gain_db"] = max(0.0, min(40.0, float(cfg["mic_gain_db"])))
+    except (TypeError, ValueError):
+        cfg["mic_gain_db"] = VOICE_CONFIG_DEFAULTS["mic_gain_db"]
     return cfg
 
 
@@ -398,10 +405,49 @@ def resolve_wake_settings(threshold=None, patience=None, lang: str = "") -> dict
         "patience": int(patience) if patience is not None else cfg["wake_need"],
         "language": lang or cfg["stt_language"],
         "ptt_hotkey": cfg["ptt_hotkey"],
+        "gain_db": cfg["mic_gain_db"],
     }
 
 
 # ------------------------------------------------------------------ audio
+# Software gain (voice_config.json `mic_gain_db`) — Windows input boost se
+# alag, pure PCM par lagta hai (wake model + STT dono ko milta hai).
+# Per-chunk limiter: kabhi clip nahi hota, sirf halki awaaz upar jati hai.
+_GAIN_DB = 0.0
+_GAIN_FACTOR = 1.0
+_YT_THREAD: "threading.Thread | None" = None  # --text one-shot join ke liye
+
+
+def set_mic_gain(db: float) -> float:
+    """Gain set karo (dB) — 0 se 40 ke beech. Returns applied dB."""
+    global _GAIN_DB, _GAIN_FACTOR
+    try:
+        db = max(0.0, min(40.0, float(db)))
+    except (TypeError, ValueError):
+        db = 0.0
+    _GAIN_DB = db
+    _GAIN_FACTOR = 10.0 ** (db / 20.0) if db > 0 else 1.0
+    return db
+
+
+def _apply_gain(pcm: bytes) -> bytes:
+    """Chunk par software gain — peak 32767 par ruk kar clip bachata hai."""
+    if _GAIN_FACTOR <= 1.0 or not pcm:
+        return pcm
+    import numpy as np
+
+    a = np.frombuffer(pcm, dtype=np.int16)
+    if a.size == 0:
+        return pcm
+    peak = int(np.max(np.abs(a.astype(np.int32))))
+    if peak == 0:
+        return pcm
+    f = min(_GAIN_FACTOR, 32767.0 / peak)
+    if f <= 1.001:
+        return pcm
+    return (a.astype(np.float32) * f).round().astype(np.int16).tobytes()
+
+
 def _rms(pcm: bytes) -> float:
     if not pcm:
         return 0.0
@@ -532,6 +578,12 @@ def open_mic():
         logger.warning(
             "default mic reads zeros — falling back to input device %d",
             chosen)
+    try:
+        dev_name = (pa.get_device_info_by_index(chosen).get("name", "?")
+                    if chosen >= 0 else "default input")
+    except Exception:  # noqa: BLE001
+        dev_name = "unknown"
+    logger.info("mic device: %s @ %d Hz (index %d)", dev_name, rate, chosen)
     return pa, stream, rate
 
 
@@ -590,7 +642,7 @@ def record_command(stream, rate: int, *, noise: float, prefix: bytes = b"",
     silent = 0.0
     speech_seconds = 0.0
     while time.time() - t0 < max_seconds:
-        pcm = stream.read(CHUNK, exception_on_overflow=False)
+        pcm = _apply_gain(stream.read(CHUNK, exception_on_overflow=False))
         frames.append(pcm)
         if _rms(pcm) >= threshold:
             started = True
@@ -685,7 +737,7 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
     buf: deque[bytes] = deque(maxlen=max(1, int(3.0 * rate / CHUNK)))
     soft_until = 0.0
     while True:
-        pcm = stream.read(CHUNK, exception_on_overflow=False)
+        pcm = _apply_gain(stream.read(CHUNK, exception_on_overflow=False))
         buf.append(pcm)
         score = _score(model.predict(_to_16k(pcm, rate)), WAKE_WORD)
         rms = _rms(pcm)
@@ -731,7 +783,8 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
             extra: list[bytes] = []
             for _ in range(max(1, int(SOFT_SECONDS * rate / CHUNK))):
                 try:
-                    extra.append(stream.read(CHUNK, exception_on_overflow=False))
+                    extra.append(_apply_gain(
+                        stream.read(CHUNK, exception_on_overflow=False)))
                 except Exception:  # noqa: BLE001 — a hiccup must not kill the loop
                     break
             audio = b"".join(pre + extra)
@@ -1410,6 +1463,90 @@ def _open_url(url: str) -> bool:
         return False
 
 
+# --- YouTube: search URL ya seedha pehla video (STEP 1) ---------------
+_YT_WORDS = ("youtube", "\u06cc\u0648\u0679\u06cc\u0648\u0628")   # youtube / یوٹیوب
+# Platform + filler words hata kar baqi = asli search query.
+_YT_STRIP = ("play", "please", "open", "search", "find", "on", "pe", "par",
+             "youtube", "yt", "kholo", "kholein", "chalao", "chala do",
+             "chala", "lagao", "bajao", "sunao", "dikhao", "chalu", "do")
+
+
+def _youtube_query(t: str) -> str:
+    """'youtube pe sad song chalao' -> 'sad song' ('' = sirf homepage)."""
+    q = t
+    for w in sorted(_YT_STRIP, key=len, reverse=True):
+        if w.isascii():
+            q = re.sub(rf"\b{re.escape(w)}\b", " ", q, flags=re.IGNORECASE)
+        else:
+            q = q.replace(w, " ")
+    return re.sub(r"\s+", " ", q).strip(" .,!?:-\"'")
+
+
+def _yt_available() -> bool:
+    try:
+        import yt_dlp  # noqa: F401 — backend venv me installed
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _yt_first_video_id(query: str) -> str:
+    """Pehla search result ka video id (yt-dlp, 35s timeout) — warna ''.
+
+    Is connection par yt-dlp ~28s leta hai — isliye caller PEHLE search
+    URL khol deta hai (0s), phir thread me ye resolve hoti hai.
+    """
+    try:
+        flags = subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0
+        r = subprocess.run(
+            [sys.executable, "-m", "yt_dlp", "--no-warnings", "--skip-download",
+             "--playlist-items", "1", "--print", "id", f"ytsearch1:{query}"],
+            capture_output=True, text=True, timeout=35, creationflags=flags)
+        for line in (r.stdout or "").splitlines():
+            line = line.strip()
+            if re.fullmatch(r"[\w-]{11}", line):
+                return line
+    except Exception as exc:  # noqa: BLE001 — network/timeout = search hi rahega
+        logger.info("yt-dlp lookup failed (%s) — search URL hi active", exc)
+    return ""
+
+
+def _open_youtube(query: str, used_lang: str) -> str:
+    """YouTube kholo: search URL TURANT (0s), aur yt-dlp ho to background
+    thread me pehla video resolve karke seedha watch-tab bhi khol do taake
+    gaana khud chal jaye. Jawab bolna kaam shuru hone se pehle hota hai.
+    """
+    from urllib.parse import quote_plus
+
+    if not query:
+        if not _open_url("https://www.youtube.com"):
+            return None
+        return _say_lang(used_lang, "Opening YouTube.",
+                         "YouTube khol raha hoon.")
+    search = "https://www.youtube.com/results?search_query=" + quote_plus(query)
+    if not _open_url(search):                 # turant: results dikhte hain
+        return None                           # caller server par jane dega
+    if _yt_available():
+        def worker() -> None:                 # baad me: seedha playback
+            try:
+                vid = _yt_first_video_id(query)
+                if vid and _open_url(f"https://www.youtube.com/watch?v={vid}"):
+                    logger.info("yt-dlp: direct video opened for %r (%s)",
+                                query, vid)
+                elif not vid:
+                    logger.info("yt-dlp: no video id for %r — search tab hi "
+                                "active", query)
+            except Exception as exc:  # noqa: BLE001 — thread death log honi chahiye
+                logger.info("yt-dlp: background resolve failed (%s) — search "
+                            "tab hi active", exc)
+
+        global _YT_THREAD
+        _YT_THREAD = threading.Thread(target=worker, daemon=True)
+        _YT_THREAD.start()
+    return _say_lang(used_lang, f"Opening '{query}' on YouTube.",
+                     f"YouTube par '{query}' khol raha hoon.")
+
+
 def _open_whatsapp() -> bool:
     """WhatsApp desktop app, warna WhatsApp Web fallback."""
     try:
@@ -1459,6 +1596,12 @@ def local_command(text: str, used_lang: str) -> str | None:
                                  "Calculator khol raha hoon.")
             except OSError:
                 pass
+        # YouTube: query ho to search / pehla video (STEP 1 fix — pehle
+        # sirf homepage khulta tha, "play X on youtube" bhi).
+        if any(p in t for p in _YT_WORDS) or re.search(r"\byt\b", t):
+            reply = _open_youtube(_youtube_query(t), used_lang)
+            if reply is not None:
+                return reply
         for words, url, label in _URL_APPS:
             if any(p in t for p in words):
                 if _open_url(url):
@@ -1621,7 +1764,15 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                    max_seconds: float = 8.0, once: bool = False,
                    use_tts: bool = True, with_tray: bool = True,
                    with_hotkeys: bool = True,
-                   ptt_hotkey: str | None = None) -> int:
+                   ptt_hotkey: str | None = None,
+                   gain_db: float | None = None) -> int:
+    # Software gain: CLI/config se, warna voice_config.json default.
+    if gain_db is None:
+        try:
+            gain_db = load_voice_config()["mic_gain_db"]
+        except Exception:  # noqa: BLE001 — config must never kill the loop
+            gain_db = VOICE_CONFIG_DEFAULTS["mic_gain_db"]
+    applied = set_mic_gain(gain_db)
     model = load_wake_model()
     for attempt in range(10):                 # mic may be busy at boot
         try:
@@ -1634,8 +1785,8 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
     else:
         logger.error("no microphone available â€” voice listener stopped")
         return 3
-    logger.info("listening for '%s' (threshold %.2f, need %d, mic %s Hz, lang %s)",
-                WAKE_WORD, threshold, patience, rate, language)
+    logger.info("listening for '%s' (threshold %.2f, need %d, mic %s Hz, lang %s, gain +%.1f dB)",
+                WAKE_WORD, threshold, patience, rate, language, applied)
     # Tray + hotkeys AFTER the mic is up (both degrade to a log line if a
     # library is missing — the listener itself never dies because of them).
     if with_hotkeys:
@@ -1726,6 +1877,9 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                 if not text:
                     logger.info("nothing understood (tried %s)",
                                 ", ".join(dict.fromkeys([language, *STT_LANG_CASCADE])))
+                    # Awaz pakdi gayi par samjhi nahi — clip sun kar
+                    # decide: accent, background ya mic level ka masla.
+                    _save_debug_clip(pcm, rate, "stt_empty")
                     speak("I did not catch that.")
                     _drain(stream, 3.0)       # its echo re-triggered wake
                     if once:
@@ -1917,8 +2071,10 @@ def self_test() -> int:
 
     def wakecfg_check() -> str:
         s = resolve_wake_settings()
+        yt = "yt-dlp on" if _yt_available() else "yt-dlp off"
         return (f"threshold {s['threshold']}, need {s['patience']}, "
-                f"stt {s['language']}, ptt {s['ptt_hotkey'].upper()}")
+                f"stt {s['language']}, ptt {s['ptt_hotkey'].upper()}, "
+                f"gain +{s['gain_db']:.0f}dB, {yt}")
 
     check("config", cfg_check)
     check("wake settings", wakecfg_check)
@@ -1991,6 +2147,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             speak(reply)
             close_engine()
+        # yt-dlp thread = daemon — process exit use maar deta hai. --text
+        # one-shot test me E2E proof ke liye wait karo (search tab toh 0s
+        # me khul hi chuka hota hai; ye sirf watch-tab proof ke liye).
+        if _YT_THREAD is not None:
+            _YT_THREAD.join(timeout=40)
+            if _YT_THREAD.is_alive():
+                logger.info("--text: yt-dlp still resolving at exit — "
+                            "search tab is already open")
         return 0
 
     if not acquire_lock("voice"):
