@@ -924,7 +924,14 @@ class _EngineBridge:
     def start(self, timeout: float = 6.0) -> None:
         script = CONFIG_DIR / "tts_engine.ps1"
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        script.write_text(ENGINE_PS, encoding="utf-8")
+        # Keep an existing engine intact. Besides preserving user/local fixes,
+        # rewriting this file on every startup needlessly requires write access
+        # to %LOCALAPPDATA% and can make the persistent engine fail to start.
+        if not script.exists():
+            script.write_text(ENGINE_PS, encoding="utf-8")
+            logger.info("created persistent TTS engine script")
+        else:
+            logger.debug("using existing persistent TTS engine script")
         self._proc = subprocess.Popen(
             ["powershell", "-NoProfile", "-NonInteractive",
              "-ExecutionPolicy", "Bypass", "-File", str(script)],
