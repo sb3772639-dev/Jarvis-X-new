@@ -1,39 +1,159 @@
-# JARVIS X Department Feature Inventory
+# JARVIS X — Feature Inventory (per-feature)
 
-Status is based on source/docs review, not a claim that each live workflow passed. `P` = present in repo, `p` = partial or credential/device dependent, `—` = no department-specific component identified, `U` = not verified. Frontend/back-end/API coverage is inferred from dashboard routes, API routers, and module directories; a source file is not proof of end-to-end completion.
+Audit date: 2026-12-20 (Part 1 of 4). Method: full source read of
+`frontend/src`, `backend/app` (24 routers, 15 module dirs, 58 tables),
+`desktop/` (voice.py, agent.py), docs, and a fresh baseline test run —
+**not** a claim that every live workflow passed.
 
-| Department / existing feature | Frontend | Backend | DB | API | Agent | Integration | UI/UX | Tests | Known gap / next action |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| Dashboard / overview | P | P | P | P | p | p | P | U | Verify cards against tenant data and empty/error states |
-| AI chat / providers | P | P | — | P | P | p | P | P | Gemini/Ollama paths; provider credentials and live latency vary |
-| Voice / wake / STT / TTS | P | P | — | P | P | p | p | P | Roman Urdu STT limits; physical device/speaker E2E pending; measure latency |
-| Tasks / projects | P | P | P | P | P | — | P | U | Durable queue, retries, dependencies/cancel and live status coverage |
-| Agents / orchestrator | P | P | P | P | P | p | P | P | Real multi-agent dependency graph, concurrency/resource limits and review |
-| Approvals / emergency stop | P | P | P | P | P | — | P | P | Verify all departments/actions and cancellation semantics |
-| Desktop / Windows control | P | P | — | P | P | p | P | P | Live pairing/action verification; approval-mediated window control |
-| Browser automation | P | P | P | P | P | p | P | P | Current documented support is constrained/read-only; richer actions need review |
-| YouTube / video automation | P | P | P | P | P | p | P | P | Playback vs upload are separate; OAuth needed for upload; durable jobs pending |
-| WhatsApp messaging | P | P | P | P | P | p | P | P | Cloud API credentials and live approved delivery/status test |
-| CRM / client finder / outreach | P | P | P | P | P | p | P | P | Places/Hunter/SMTP credentials; follow-up currently reminder-oriented |
-| Trading | P | P | P | P | P | p | P | P | Paper path documented; broker/live connection and market data require config |
-| Dropshipping / Shopify | P | P | P | P | P | p | P | P | Research data is partly demo-labeled; Shopify/supplier live keys and workflows |
-| Inventory | P | P | P | P | p | p | P | U | Verify stock/order synchronization against connected store |
-| Finance / invoices / quotations | P | P | P | P | p | p | P | U | Validate accounting flows with actual records/providers |
-| HR / payroll | P | P | P | P | p | — | P | U | Payroll calculations/exports and permissions require full domain validation |
-| Documents / letters | P | P | P | P | p | p | P | U | Verify import, templates, generated files and export paths |
-| Jobs / job applications | P | P | P | P | P | p | P | U | External job-source/API limits; auto-apply remains constrained |
-| Social media | P | P | P | P | P | p | P | P | Live publish requires Meta/X/LinkedIn credentials; media hosting limits |
-| Marketing | P | P | P | P | P | p | P | U | Campaign analytics and spend require connected providers/approval |
-| Integrations / OAuth / MCP | P | P | P | P | P | p | P | P | OAuth/providers and stdio/OAuth MCP features incomplete |
-| Billing / payments | P | P | P | P | — | p | P | P | Stripe/JazzCash/Easypaisa credentials absent; do not claim real payment |
-| Notifications | P | P | P | P | p | p | P | P | Email/push delivery requires provider config |
-| Workflows / scheduler | P | P | P | P | P | — | P | P | In-process event tasks can be lost; durable queue/retry/idempotency pending |
-| Memory / logs / monitors / health | P | P | P | P | P | p | P | P | Verify tenant scope, retention, alerts, and real task event updates |
-| Security / organizations / auth | P | P | P | P | — | p | P | P | Production secrets, PostgreSQL/RLS, deployment and fresh-login E2E |
+**Status vocabulary (only these):**
+`PASS` = implemented + verified (test or live proof) · `FAIL` = present
+but broken · `BLOCKED` = needs credentials/approval/hardware ·
+`NOT IMPLEMENTED` = absent · `PARTIAL` = some paths work, some don't.
 
-## Cross-cutting status from repository documentation
+Honesty notes:
+- Test baseline re-run this session: **375 passed** (10m58s) at commit
+  `5283dfc`, then +23 new Phase 2/3 tests (see Tests section).
+- Self-test prints **8 checks** (older docs said "6/6" — corrected).
+- Department-level table from the earlier audit is superseded by the
+  per-feature table below; no percentages are asserted anywhere.
 
-- Routes present: 33 dashboard pages, 25 API route modules, and 15 backend module directories.
-- Documented implemented areas include streaming/chat, notifications, monitoring, paper trading, dropshipping workflows, social drafts/approval, task/workflow records, and constrained browser/desktop tools.
-- Documented partial or externally blocked areas include durable task queue/retries, full multilingual UI/RTL, live payment/email/social/trading/store integrations, some OAuth/MCP features, live desktop pairing verification, PostgreSQL deployment, Docker/CI deployment checks, and hardware-dependent voice E2E.
-- No aggregate department percentages are asserted: the repository does not yet provide a common machine-readable acceptance/evidence ledger, and several live credentials/hardware checks are unavailable.
+---
+
+## 1. Identity, org, security
+
+| Feature | FE | BE | DB | API | Agent | Integration | UI | Test | Status | Remaining work |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Register / login / sessions | P | P | users, user_sessions | 10 `/auth` | — | — | P | 7 | PASS | OAuth login absent (NOT IMPLEMENTED) |
+| MFA (TOTP) | P | P | users | setup/enable/disable/verify | — | — | P | 7 | PASS | — |
+| JWT refresh/rotation + desktop re-pair | P | P | user_sessions | refresh, `/agents/token` | — | — | P | PASS | live verified 2026-12-19 (64-char keys) | — |
+| Invite accept | P | — (BE only) | users | accept-invite | — | — | **no FE page** | 7 | PARTIAL | accept-invite UI missing (frontend audit) |
+| Orgs / multi-tenant / departments | P | P | organizations, memberships, departments | 15 `/orgs` | company_overview | — | P | 11 | PASS | department-scoped perms not differentiated |
+| RBAC (5 roles, 51 permissions) | P | P | — | used everywhere | — | — | P | 6 | PASS | no row-level ACL beyond org scoping |
+| Audit log | P | P | audit_logs | 3 `/security` | audit_tail | — | P | 6 | PASS | export/retention policy absent |
+| E-stop + approvals | P | P | approvals, emergency_stops | 6 `/agents` | risk-gated tools | desktop token | P | 17 | PASS | cancellation edge cases partly covered |
+| Operating modes (research/assisted/authorized) | P | P | organizations.mode | 2 `/orgs/mode` | gates orchestrator | — | P | 6 | PASS | — |
+| Secrets at rest (Fernet) + injection guard | — | P | — | — | chat path | — | — | 6 | PASS | prod secret validation warning-only (main.py:170) |
+| Rate limiting (Redis sliding window) | — | P | — | — | — | redis_url | — | 6 | PARTIAL | Redis = limiter only, no cache/queue; dev fallback |
+
+## 2. AI / agents / memory
+
+| Feature | FE | BE | DB | API | Agent | Integration | UI | Test | Status | Remaining work |
+|---|---|---|---|---|---|---|---|---|---|---|
+| AI chat + SSE streaming | P | P | conversations, messages | `/ai` chat, chat/stream | 15 agents | Ollama/Gemini/OpenAI-compat | P | 39 | PASS | tools NOT on stream path (KNOWN_GAPS #31) |
+| Provider chain + offline fallback | — | P | — | `/ai/providers` | provider chain | gemini/openai keys (openai absent in .env) | — | 21 | PASS | `anthropic_api_key` config exists but **no Anthropic provider class** (NOT IMPLEMENTED) |
+| Memory (key/value) | P | P | memory_entries | `/ai/memory`×3 | record_memory | — | P | 9 | PARTIAL | no embeddings/retrieval |
+| Agents / orchestrator (15 agents, 27 tools + MCP) | P | P | agent_runs, approvals | 15 `/agents` | orchestrator.py 2378 lines | MCP dynamic tools | P | ~40 | PASS | single sequential loop; no dependency graph/concurrency limits |
+| Command registry (keyword, no-LLM fast path) | — | P | — | — | TOOLS registry | — | — | covered in voice tests | PASS | simple=local, complex=LLM wired in voice loop |
+| Workflow scheduler | P | P | workflows | run/toggle | runs agent per step | — | P | 15 | PARTIAL | **in-process asyncio** (60s tick); no durable queue/retries/idempotency; 4 event triggers only |
+| Durable job queue / worker | — | **app/jobs empty** | — | 0 | — | — | — | — | NOT IMPLEMENTED | Celery/RQ/arq absent; restart loses pending work |
+
+## 3. Work / business departments
+
+| Feature | FE | BE | DB | API | Agent | Integration | UI | Test | Status | Remaining work |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Tasks / projects / workflows CRUD | P (create-heavy) | P | projects, tasks, workflows | 14 `/work` | list/create_task | — | P | 21 | PARTIAL | no deps/retries/verification engine; visual builder = raw JSON; FE edit flows thin |
+| CRM (leads/customers/deals) | P | P | leads, customers, deals | 13 `/crm` | crm_summary, list_leads | event workflows | P (DataTable create-only) | 6 | PARTIAL | logic in router (no service layer); FE edit/delete incomplete |
+| Outreach / client finder | P | P | leads | 6 `/outreach` | find_clients, draft_followup | **Hunter/Places/SMTP keys absent** | P | ~8 | BLOCKED | finder → `not_configured`; follow-up = reminder only (no mail) |
+| Social publishing + scheduler | P | P | social_posts | 8 `/social` | create_social_post | **FB/IG/X/LI tokens absent** | P | 55 | BLOCKED | publish/analytics `not_configured` w/o keys; IG/LI scopes limited |
+| Trading (paper) | P | P | 8 trading tables | 21 `/trading` | trading_status | Yahoo (free) / broker keys absent | P | 32 | PARTIAL | paper PASS; live = BLOCKED (keys); Yahoo fail → **labeled demo candles** (data.py:122) |
+| Dropshipping research | P | P | drop_* 4 tables | 24 `/dropship` | dropship_status | DummyJSON | P | 33 | PARTIAL | research = **demo catalog, source=demo always** (dropship:19) |
+| Shopify sync | P | P | drop_products, orders | 5 | — | **shopify keys absent** | P | 33 | BLOCKED | `not_configured`; no inbound webhook |
+| Inventory | P | P | products, stock_movements | 6 `/inventory` | list_products | — | P (create-only) | 6 | PARTIAL | no store sync; FE edit thin |
+| Finance (invoices/quotations) | P | P | invoices, quotations | 8 `/finance` | financial_summary | — | P (create-only) | 6 | PARTIAL | no accounting/GL; FE edit thin |
+| HR (**no payroll anywhere**) | P | P | employees, attendance, leave, candidates | 13 `/hr` | hr_summary | — | P | 6 | PARTIAL | payroll = NOT IMPLEMENTED (grep 0 hits); FE edit thin |
+| Documents + meetings | P | P | documents, meeting_notes | 7 `/documents` | list/search_documents | local PDF/Office extract | P | 6 | PASS | scan = magic-byte only (no AV engine) |
+| Jobs tracker + AI score | P | P | job_tracker | 5 `/jobs` | draft_job_reply | LLM | P | 9 | PASS | no external job sources / auto-apply |
+| Billing / licenses / tickets | P | P | plans…ticket_replies | 15 `/billing` | — | **Stripe/JazzCash/Easypaisa absent** | P | 10 | BLOCKED | checkout `not_configured`; JazzCash/EasyPaisa = redirect+hash, no return verify |
+| Email (outbound) | — | P | outbox_messages | approval-gated only | send_email tool | **SMTP absent** | — | indirect | BLOCKED | saved as `not_sent_no_smtp` |
+| Marketing / campaigns | **—** | **—** | — | 0 | — | — | — | — | NOT IMPLEMENTED | would build on social + outreach |
+| In-app notifications + WS | P | P | notifications | 3 + `/ws` | triggers from e-stop/approvals | — | P | 14 | PASS | no email/push channel |
+| Uptime monitors + daily summary | P | P | site_monitors, checks, daily_summary_logs | 5 `/monitors` | — | HTTP probes | P | 10 | PASS | runs even during e-stop (documented); no external alerts |
+| Video render (script→TTS→slides→ffmpeg) | P | P | video_jobs | 8 `/video` | video agent | edge-tts/SAPI, ffmpeg | P | 19 | PARTIAL | jobs = in-process `_TASKS`, lost on restart; ffmpeg required |
+| YouTube **upload** (OAuth + resumable) | P | P | integration_connections | 3 `/video/youtube` | video agent | **google_client_id/secret absent** | P | 19 | BLOCKED | flow coded, keys missing; no analytics/scheduling |
+
+## 4. Integrations
+
+| Feature | FE | BE | DB | API | Agent | Integration | UI | Test | Status | Remaining work |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Integrations catalog (14 providers) | P | P | integration_connections | 12 `/integrations` | MCP tools | google/ms/slack OAuth | P | **0** | PARTIAL | authorize-URL only for 3 providers; **no token-exchange endpoint anywhere** (grep `grant_type`=0); 7 providers `env:[]`; zero tests |
+| Remote MCP servers | P | P | mcp_servers, mcp_tools | 4 | dynamic tools | Streamable HTTP | P | 0 | PARTIAL | stdio/OAuth/prompts unsupported; untested |
+| Browser automation | P | P | — | 4 `/browser` | web_fetch | Playwright | P | 12 | PARTIAL | read-only (open/extract/screenshot); no click/type/nav |
+| Desktop agent (23 actions, pairing) | P | P | approvals, user_sessions | 6 `/agents` | computer_control (approval-gated) | desktop token | P | 19 | PASS* | *23 actions + pairing live-verified earlier; server-side pairing E2E test still absent (KNOWN_GAPS #9); no GUI/OCR |
+
+## 5. Voice (desktop) — Phase 2 shipped this part
+
+| Feature | FE | BE | DB | API | Agent | Integration | UI | Test | Status | Remaining work |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Wake word "Hey Jarvis" (openwakeword) + soft-wake STT path | — | entry `/agents/voice-command` | — | 1 | local first | — | voice page static | 44 | PASS | physical mic E2E needs user |
+| Push-to-talk F8, mute Ctrl+Alt+M, estop Ctrl+Alt+T, tray | — | — | — | — | local | keyboard/pystray | tray icons | 44 | PASS | hotkeys re-run green this session |
+| Mic gain (config, +20dB, limiter) + mic device selection | — | — | voice_config.json | — | — | PyAudio | `--list-mics` CLI | 44 | PASS | selection honored in open_mic; live device switch = user test |
+| VAD / adaptive endpoint (fluent 1s, paused 3-5s, pre-wake 5s) | — | — | endpoint_* keys | — | — | — | — | 12 | PASS (unit) | live feel test = user |
+| STT: Google cascade → **offline vosk fallback** (en-IN model installed) | — | — | — | — | — | network/offline | — | 12 | PASS (unit) | offline model en-only (Urdu offline = NOT IMPLEMENTED) |
+| TTS engine v2 (persistent SAPI: rate/volume/**voice** selection, VOICE cmd) | — | — | voice_settings.json | — | — | PowerShell | — | 44 | PASS | legacy fallback intact |
+| **Instant ack** "Samajh gaya. Main kaam shuru kar raha hoon." + **background dispatch** (mic stays alive) | — | — | — | — | local→server thread | — | — | 12 | PASS (unit) | live latency = below |
+| Latency instrumentation (`latency:` log vs targets) | — | — | voice.log | — | — | — | — | 12 | PASS (unit) | live numbers in report |
+| Keyword/registry instant commands vs LLM dispatch | — | P | — | — | TOOLS | — | — | 44 | PASS | — |
+| Roman Urdu / Urdu / English replies (`_say_lang`) | — | P | — | — | — | — | — | 4 | PASS | — |
+| Echo guard (drain while speaking, length-based) | — | — | — | — | — | — | — | 44 | PASS (unit) | live echo test = user |
+
+## 6. YouTube + WhatsApp voice control — Phase 3 shipped this part
+
+| Feature | FE | BE | DB | API | Agent | Integration | UI | Test | Status | Remaining work |
+|---|---|---|---|---|---|---|---|---|---|---|
+| YouTube open/search/select/play (STEP 1, live PASS 2026-12-19) | — | — | — | — | local | yt-dlp | — | 1+live | PASS | — |
+| Playback control: pause/resume/next/prev/volume/mute/stop (media keys) | — | — | — | — | local | VK_MEDIA_* | — | 12 | PASS (unit) | live key test = report below |
+| Playback **verification** (winrt media session → window+pycaw → honest fail) | — | — | — | — | — | winrt/pycaw | — | 12 | PARTIAL | winrt session may not see browser; fallback honest-labeled |
+| WhatsApp flow: contact lookup (0=ask add, 2+=ask which) | — | — | contacts.json | — | local | — | — | 11 | PASS (unit) | user must add contacts |
+| Draft + **speak-back readback** + approval (default DENY, TTL 3min) | — | — | state | — | local | — | — | 11 | PASS (unit) | voice-turn approval live = user |
+| Send via **official deep link only** (whatsapp:// → wa.me fallback), focus+Enter | — | — | — | — | local | WhatsApp desktop | — | 11 | PASS (unit) | live send BLOCKED (needs real contact + user approval) |
+| Status verify (window found + Enter sent → honest label; else FAIL+pending) | — | — | — | — | — | — | — | 11 | PASS (unit) | delivery ticks = WhatsApp UI only (honest) |
+| Duplicate-send block (15 min, sha256) | — | — | sent_log.json | — | — | — | — | 11 | PASS (unit) | — |
+| Failed-message recovery (pending_messages.json + "whatsapp retry") | — | — | pending | — | — | — | — | 11 | PASS (unit) | — |
+| Allowlist / pre-approved trusted rules (default OFF) | — | — | whatsapp_rules.json | — | — | — | — | 11 | PASS (unit) | user configures |
+| Backend WhatsApp **Cloud API** (Meta) tool + approval action | — | P | approval row only | via tool only | whatsapp_send | **token absent** | — | 15 | BLOCKED | outbound text only; no webhook/inbound, no delivery-status, no media |
+| No WhatsApp policy/auth bypass | — | — | — | — | — | — | — | 11 | PASS | deep-link only, by design |
+
+## 7. Frontend (31 routes audited)
+
+| Area | Status | Remaining work |
+|---|---|---|
+| Routing/auth guard/layout (33 pages incl. auth) | PASS | — |
+| API client layer | PASS | — |
+| **Frontend tests** | **NOT IMPLEMENTED** | 0 test files (biggest FE gap) |
+| Accept-invite page | NOT IMPLEMENTED | BE endpoint exists |
+| Project CRUD UI | PARTIAL | create-only |
+| DataTables (CRM/HR/finance/inventory) | PARTIAL | create-only, edit/delete thin |
+| Voice page | PARTIAL | mostly static; no live latency/mic-device UI |
+| YouTube / WhatsApp dedicated pages | NOT IMPLEMENTED | flows are voice/desktop-side |
+| Emoji nav icons | PARTIAL | monochrome icon migration pending |
+| Mock data found | none (PASS) | — |
+
+## 8. Tests (fresh this session)
+
+| Suite | Count | Status |
+|---|---|---|
+| Baseline full suite @ `5283dfc` (re-run, not trusted from checkpoint) | **375 passed** (10m58s) | PASS |
+| `test_voice_controls.py` (updated for Phase 2) | 32 | PASS |
+| `test_voice_phase23.py` (new: endpoint/latency/dispatch/media) | 12 | PASS |
+| `test_whatsapp_flow.py` (new: approval/dedupe/recovery) | 11 | PASS |
+| Frontend tests | 0 | NOT IMPLEMENTED |
+| Integrations/MCP tests | 0 | NOT IMPLEMENTED |
+| Full suite after Part 1 changes | see report | re-run before commit |
+
+## 9. Config / keys honesty (backend/.env = 5 keys only)
+
+`COMPUTER_USE_ENABLED, SECRET_KEY, JWT_SECRET_KEY, DEFAULT_AI_PROVIDER,
+GEMINI_API_KEY`. Root `.env.example` documents 64 keys by feature.
+Absent → feature reports `not_configured` (never fake success): payments
+(Stripe/JazzCash/EasyPaisa), SMTP, social tokens, Shopify, Hunter,
+Places, broker, WhatsApp Cloud API, Google OAuth (upload), OpenAI/
+Anthropic, MCP OAuth. Desktop pairing uses dashboard-issued JWT.
+
+## 10. Known corrections to older docs
+
+- Self-test = **8 checks** (docs elsewhere still say 6/6).
+- Test total = 375 baseline (older text: 358 / "371").
+- Hotkeys live in `desktop/voice.py`, not `agent.py`.
+- `docs/KNOWN_GAPS.md` (35 items) remains the gap register — items
+  closed by Part 1: latency instrumentation, ack, adaptive endpoint,
+  mic selection, STT fallback, YouTube controls, WhatsApp approval flow.

@@ -51,6 +51,7 @@ from datetime import datetime
 from pathlib import Path
 
 import locks
+import whatsapp as wa_flow   # Phase 3: local WhatsApp approval-send flow
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -129,6 +130,47 @@ HISTORY_PATH = CONFIG_DIR / "voice_history.jsonl"
 _TRAY_REF: dict = {}
 _SPEECH_LOCK = threading.Lock()
 _SPEECH_PROCESS: subprocess.Popen | None = None
+
+# --------------------------------------------------- latency instrumentation
+# Har command ke stages ms me measure karke ek structured log line:
+#   latency: wake=180ms stt=720ms dispatch=12ms ack=240ms e2e=1150ms [..]
+# Targets (guarantee nahi, spec se): wake<500 · stt<1500 · ack<1000 ·
+# local dispatch<500. `_LAT` har command par clear hoti hai.
+LATENCY_TARGETS_MS: dict[str, float] = {
+    "wake": 500.0,        # wake accept -> chime
+    "stt": 1500.0,        # capture end -> transcript ready
+    "ack": 1000.0,        # samajhne -> ack ki pehli awaaz (call-start proxy)
+    "dispatch": 500.0,    # local registry command ka execution time
+}
+_LAT: dict[str, float] = {}
+_T0: float | None = None     # wake/PTT accept anchor (e2e ke liye)
+_REPLY_Q: "deque[tuple[str, str, float, float]]" = deque()
+# (orig_text, reply, t0_anchor, server_ms)
+
+
+def _latency_set(stage: str, ms: float) -> None:
+    _LAT[stage] = ms
+
+
+def _latency_ms_since(t_start: float) -> float:
+    return (time.perf_counter() - t_start) * 1000.0
+
+
+def _log_latency() -> None:
+    """Ek honest log line — jo stage measure hua wahi, verdict targets se."""
+    if not _LAT:
+        return
+    parts: list[str] = []
+    verdicts: list[str] = []
+    for name, ms in _LAT.items():
+        parts.append(f"{name}={ms:.0f}ms")
+        target = LATENCY_TARGETS_MS.get(name)
+        if target is not None:
+            verdicts.append(f"{name} {'OK' if ms <= target else 'FAIL'}"
+                            f"(target {target:.0f})")
+    logger.info("latency: %s [%s]", " ".join(parts),
+                " ".join(verdicts) if verdicts else "no targets")
+    _LAT.clear()
 
 
 def toggle_mute() -> None:
@@ -359,6 +401,15 @@ VOICE_CONFIG_DEFAULTS: dict = {
     "mic_gain_db": 20,        # software gain (dB) — halki awaaz bhi pakadne
                               # ke liye; Windows input boost se alag, clip nahi
                               # hota (per-chunk limiter). 0 = band.
+    "mic_device": "",         # device selection: "" = auto (default input
+                              # probe), ya index ("1") ya name substring
+                              # ("Conexant") — self-test --list-mics se dekhein
+    "endpoint_pre_s": 5.0,    # wake/chime ke baad command shuru hone ka wait
+                              # (spec: user ruk jaye to 3-5s)
+    "endpoint_fluent_s": 1.0, # fluent command ke baad itni rukawat = complete
+                              # (spec: command pura lage to 1 second)
+    "endpoint_pause_s": 4.5,  # fragmented/short speech → pause ka max wait
+                              # (spec: beech me ruk jaun to 3-5 second)
 }
 
 
@@ -393,6 +444,18 @@ def load_voice_config() -> dict:
         cfg["mic_gain_db"] = max(0.0, min(40.0, float(cfg["mic_gain_db"])))
     except (TypeError, ValueError):
         cfg["mic_gain_db"] = VOICE_CONFIG_DEFAULTS["mic_gain_db"]
+    cfg["mic_device"] = str(cfg.get("mic_device") or "").strip()[:80]
+    for key, lo, hi in (("endpoint_pre_s", 2.0, 8.0),
+                        ("endpoint_fluent_s", 0.5, 3.0),
+                        ("endpoint_pause_s", 2.0, 6.0)):
+        try:
+            cfg[key] = max(lo, min(hi, float(cfg[key])))
+        except (TypeError, ValueError):
+            cfg[key] = VOICE_CONFIG_DEFAULTS[key]
+    # pause hamesha fluent se kam se kam 0.5s zyada ho (warna fragmented
+    # speech bhi 1s me kat jati).
+    cfg["endpoint_pause_s"] = max(cfg["endpoint_pause_s"],
+                                  cfg["endpoint_fluent_s"] + 0.5)
     return cfg
 
 
@@ -545,9 +608,37 @@ def open_mic():
         default_idx = -1
 
     order: list[int] = []
-    if default_idx >= 0:
+    # Device selection (Phase 2): voice_config.json -> mic_device
+    # ("" = auto, ya index "1", ya name substring "Conexant").
+    # Preferred device bhi _mic_live probe se hi guzarta hai — dead
+    # device par auto-fallback.
+    try:
+        pref = str(load_voice_config().get("mic_device", "")).strip()
+    except Exception:  # noqa: BLE001 — config must never block the mic
+        pref = ""
+    if pref:
+        if pref.lstrip("-").isdigit():
+            idx = int(pref)
+            if 0 <= idx < pa.get_device_count():
+                order.append(idx)
+        else:
+            needle = pref.lower()
+            for i in _input_devices(pa):
+                try:
+                    name = str(pa.get_device_info_by_index(i).get("name", ""))
+                except Exception:  # noqa: BLE001
+                    continue
+                if needle in name.lower():
+                    order.append(i)
+        if order:
+            logger.info("mic device preference %r -> candidate(s) %s",
+                        pref, order)
+        else:
+            logger.warning("mic_device %r matched nothing — auto probe",
+                           pref)
+    if default_idx >= 0 and default_idx not in order:
         order.append(default_idx)
-    order.extend(i for i in _input_devices(pa) if i != default_idx)
+    order.extend(i for i in _input_devices(pa) if i not in order)
 
     chosen = -1
     for idx in order:
@@ -591,10 +682,18 @@ def _drain(stream, seconds: float) -> bytes:
     """Throw away audio, but RETURN it (callers keep it as recording prefix)."""
     chunks: list[bytes] = []
     end = time.time() + seconds
+    total = 0
     while time.time() < end:
         try:
-            chunks.append(stream.read(CHUNK, exception_on_overflow=False))
+            chunk = stream.read(CHUNK, exception_on_overflow=False)
         except Exception:  # noqa: BLE001
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        # Safety cap: a real mic delivers ~2KB per 80ms (~96KB over 3s).
+        # A stream that returns INSTANTLY (fake/test, or a bad driver)
+        # would otherwise balloon RAM in this tight wall-clock loop.
+        if total > 8 * 1024 * 1024:
             break
     return b"".join(chunks)
 
@@ -621,12 +720,22 @@ def _warmup(stream, rate: int, max_seconds: float = 30.0) -> None:
 
 def record_command(stream, rate: int, *, noise: float, prefix: bytes = b"",
                    max_seconds: float = 8.0,
-                   silence_seconds: float = 1.3) -> tuple[bytes, float]:
-    """Phase-2 capture: record until the speaker pauses.
+                   silence_seconds: float | None = None,
+                   pause_fluent: float | None = None,
+                   pause_max: float | None = None,
+                   pre_wait: float | None = None) -> tuple[bytes, float]:
+    """Phase-2 capture: record until the speaker pauses (adaptive endpoint).
 
     `prefix` (wake tail + calibration + chime ring-down) is prepended so
-    no audio is ever lost; `noise` comes from `_calibrate` and sets the
+    no audio is ever lost; `noise` comes from the wake scan and sets the
     speech threshold. Returns (audio, seconds_of_detected_speech).
+
+    Adaptive endpoint (spec): command FLUENT lage (>=0.5s continuous run
+    aur >=0.6s total speech) toh bas 1s rukawat = complete; warna (short
+    ya fragmented — beech me ruk gaye) pause_max tak wait (3-5s range).
+    Wake ke baad command shuru hone tak pre_wait (3-5s) ka window.
+    `silence_seconds` = legacy param (tests/purane callers) — dono
+    pauses usi value par set kar deta hai.
 
     The floor is 60 (not 150): this mic delivers a speaking voice at
     RMS ~50-200 (measured from saved wake WAVs 2026-12-15 — a command
@@ -635,23 +744,47 @@ def record_command(stream, rate: int, *, noise: float, prefix: bytes = b"",
     Ambient noise on the same mic measures RMS 4-30, so 60 still clears
     the room.
     """
+    if pause_fluent is None or pause_max is None or pre_wait is None:
+        cfg = load_voice_config()
+        pause_fluent = cfg["endpoint_fluent_s"] if pause_fluent is None else pause_fluent
+        pause_max = cfg["endpoint_pause_s"] if pause_max is None else pause_max
+        pre_wait = cfg["endpoint_pre_s"] if pre_wait is None else pre_wait
+    if silence_seconds is not None:        # legacy override
+        pause_fluent = pause_max = float(silence_seconds)
+    pause_max = max(pause_max, pause_fluent + 0.5)
     threshold = max(60.0, noise * 3.0)
     frames: list[bytes] = [prefix] if prefix else []
     t0 = time.time()
     started = False
     silent = 0.0
+    pre = 0.0
     speech_seconds = 0.0
+    cur_run = 0.0
+    longest_run = 0.0
     while time.time() - t0 < max_seconds:
         pcm = _apply_gain(stream.read(CHUNK, exception_on_overflow=False))
         frames.append(pcm)
+        dt = CHUNK / float(rate)
         if _rms(pcm) >= threshold:
             started = True
             silent = 0.0
-            speech_seconds += CHUNK / float(rate)
-        elif started:
-            silent += CHUNK / float(rate)
-            if silent >= silence_seconds:
-                break
+            speech_seconds += dt
+            cur_run += dt
+            if cur_run > longest_run:
+                longest_run = cur_run
+        else:
+            cur_run = 0.0
+            if started:
+                silent += dt
+                fluent = longest_run >= 0.5 and speech_seconds >= 0.6
+                limit = pause_fluent if fluent else pause_max
+                if silent >= limit:
+                    _latency_set("endpoint", silent * 1000.0)
+                    break
+            else:
+                pre += dt
+                if pre >= pre_wait:
+                    break                 # wake ke baad kuch bola hi nahi
     return b"".join(frames), speech_seconds
 
 
@@ -738,6 +871,10 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
     soft_until = 0.0
     while True:
         pcm = _apply_gain(stream.read(CHUNK, exception_on_overflow=False))
+        # Background reply aa gaya? Wake scan ke beech me hi bol do
+        # (mic isi thread par hai — drain safe) aur phir se scan karo.
+        if _REPLY_Q:
+            _flush_replies(stream)
         buf.append(pcm)
         score = _score(model.predict(_to_16k(pcm, rate)), WAKE_WORD)
         rms = _rms(pcm)
@@ -822,7 +959,8 @@ def wait_for_wake(stream, model, rate: int, threshold: float,
 #   QUIT          -> "BYE"
 # Engine start par ek "READY" banner. PS gotcha: switch ke andar `break`
 # while KO nahi todata — isliye $running quit flag hai.
-ENGINE_PS = """[Console]::OutputEncoding = [Text.Encoding]::UTF8
+ENGINE_PS = """# JARVISX_TTS_ENGINE v2
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Speech
 $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
 function Send($m) { [Console]::Out.WriteLine($m); [Console]::Out.Flush() }
@@ -848,6 +986,14 @@ while ($running) {
     "STOP" { $s.SpeakAsyncCancelAll(); Send "STOPPED" }
     "RATE" { try { $s.Rate = [int]$arg; Send ("RATE " + $s.Rate) } catch { Send "ERR bad rate" } }
     "VOLUME" { try { $s.Volume = [int]$arg; Send ("VOLUME " + $s.Volume) } catch { Send "ERR bad volume" } }
+    "VOICE" {
+      if ([string]::IsNullOrWhiteSpace($arg)) { Send "VOICE default" }
+      else { try { $s.SelectVoice($arg); Send ("VOICE " + $s.Voice.Name) } catch { Send "ERR bad voice" } }
+    }
+    "VOICES" {
+      $names = @($s.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name })
+      Send ("VOICES " + ($names -join "|"))
+    }
     "QUIT" { Send "BYE"; $running = $false }
     default { Send "ERR unknown" }
   }
@@ -856,7 +1002,7 @@ $s.Dispose()
 """
 
 VOICE_SETTINGS_PATH = CONFIG_DIR / "voice_settings.json"
-_VOICE_SETTINGS_DEFAULTS = {"rate": 0, "volume": 100}
+_VOICE_SETTINGS_DEFAULTS = {"rate": 0, "volume": 100, "voice": ""}
 _SETTINGS_BOUNDS = {"rate": (-10, 10), "volume": (0, 100)}
 _ENGINE_SPAWN_COOLDOWN = 60.0     # spawn-fail: itni der dobara mat try
 _ENGINE_RESPAWN_BACKOFF = 5.0     # crash: itni der baad respawn
@@ -865,13 +1011,17 @@ _READY_GRACE_S = 0.6              # Ready-right-after-SAY race ke liye
 
 
 def load_voice_settings() -> dict:
-    """Saved TTS rate/volume; corrupt/missing file -> honest defaults."""
+    """Saved TTS rate/volume/voice; corrupt/missing file -> honest defaults."""
     settings = dict(_VOICE_SETTINGS_DEFAULTS)
     try:
         if VOICE_SETTINGS_PATH.exists():
             data = json.loads(VOICE_SETTINGS_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 for key, default in _VOICE_SETTINGS_DEFAULTS.items():
+                    if key not in _SETTINGS_BOUNDS:
+                        # voice = SAPI voice name ("" = installed default)
+                        settings[key] = str(data.get(key, default) or "").strip()[:80]
+                        continue
                     lo, hi = _SETTINGS_BOUNDS[key]
                     try:
                         settings[key] = max(lo, min(hi, int(data.get(key,
@@ -886,7 +1036,10 @@ def load_voice_settings() -> dict:
 def save_voice_settings(settings: dict) -> dict:
     """Clamp + persist (atomic-ish: best effort, honest log on failure)."""
     clean = dict(_VOICE_SETTINGS_DEFAULTS)
+    clean["voice"] = str(settings.get("voice", "") or "").strip()[:80]
     for key, default in _VOICE_SETTINGS_DEFAULTS.items():
+        if key not in _SETTINGS_BOUNDS:
+            continue
         lo, hi = _SETTINGS_BOUNDS[key]
         try:
             clean[key] = max(lo, min(hi, int(settings.get(key, default))))
@@ -924,12 +1077,18 @@ class _EngineBridge:
     def start(self, timeout: float = 6.0) -> None:
         script = CONFIG_DIR / "tts_engine.ps1"
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        # Keep an existing engine intact. Besides preserving user/local fixes,
-        # rewriting this file on every startup needlessly requires write access
-        # to %LOCALAPPDATA% and can make the persistent engine fail to start.
-        if not script.exists():
+        # Keep an existing engine intact — EXCEPT a one-time version
+        # upgrade: v1 scripts (no marker) lack the VOICE command and get
+        # rewritten once to v2; a v2 file (user may have edited it) is
+        # never touched again. Rewriting on every startup also needlessly
+        # requires write access to %LOCALAPPDATA%.
+        try:
+            existing = script.read_text(encoding="utf-8") if script.exists() else ""
+        except OSError:
+            existing = ""
+        if "JARVISX_TTS_ENGINE" not in existing:
             script.write_text(ENGINE_PS, encoding="utf-8")
-            logger.info("created persistent TTS engine script")
+            logger.info("created persistent TTS engine script (v2)")
         else:
             logger.debug("using existing persistent TTS engine script")
         self._proc = subprocess.Popen(
@@ -1066,9 +1225,16 @@ class TTSEngine:
 
     def _apply_settings(self) -> None:
         for key, value in self._settings.items():
-            if self._bridge.request(f"{key.upper()} {value}",
-                                    expect=f"{key.upper()}",
-                                    timeout=3.0) is None:
+            resp = self._bridge.request(f"{key.upper()} {value}",
+                                        expect=f"{key.upper()}",
+                                        timeout=3.0)
+            if resp is None:
+                if key == "voice":
+                    # Purana engine script (v1) VOICE command nahi rakhta —
+                    # voice selection best-effort hai, baqi settings strict.
+                    logger.warning("engine script does not support VOICE — "
+                                   "voice selection skipped")
+                    continue
                 raise RuntimeError(f"could not apply {key}")
 
     def state(self) -> str:
@@ -1291,6 +1457,11 @@ def chime() -> None:
 # the first transcription that understands the audio.
 STT_LANG_CASCADE = ("en-US", "en-PK", "ur-PK", "hi-IN")
 
+# Offline STT fallback (Phase 2): vosk en-IN model — Google cascade fail/
+# khali hone par. Model ek baar load hota hai (session cache).
+VOSK_MODEL_NAME = "vosk-model-small-en-in-0.4"
+_VOSK_MODEL = None
+
 
 def _looks_like_speech(text: str) -> bool:
     """Reject noise hallucinations (e.g. 'UcUOO3UO U?U^' from ur-PK).
@@ -1333,6 +1504,37 @@ def _autogain(pcm: bytes) -> bytes:
     return out.tobytes()
 
 
+def _transcribe_offline(pcm: bytes, rate: int, language: str) -> str:
+    """Offline STT fallback (vosk, en-IN model) — model missing -> "".
+
+    Google cascade khali/network-fail hone par chalti hai; sirf en*
+    languages (model en-IN hai — Urdu/hi ke liye offline model nahi,
+    honest ""). Pehli baar model load ~1-2s (session me ek baar).
+    """
+    global _VOSK_MODEL
+    if not str(language).lower().startswith("en"):
+        return ""
+    model_dir = CONFIG_DIR / "models" / VOSK_MODEL_NAME
+    if not model_dir.is_dir():
+        return ""
+    try:
+        import json as _json
+
+        import vosk
+        vosk.SetLogLevel(-1)
+        if _VOSK_MODEL is None:
+            _VOSK_MODEL = vosk.Model(str(model_dir))
+        rec = vosk.KaldiRecognizer(_VOSK_MODEL, int(rate))
+        rec.AcceptWaveform(bytes(pcm))
+        text = (_json.loads(rec.FinalResult()).get("text") or "").strip()
+        if text:
+            logger.info("offline vosk fallback transcribed: %r", text)
+        return text
+    except Exception as exc:  # noqa: BLE001 — fallback must never break STT
+        logger.info("offline STT unavailable: %s", exc)
+        return ""
+
+
 def transcribe(pcm: bytes, rate: int, language: str) -> tuple[str, str]:
     """Transcribe with language fallback. Returns (text, language_used).
 
@@ -1342,7 +1544,9 @@ def transcribe(pcm: bytes, rate: int, language: str) -> tuple[str, str]:
     import speech_recognition as sr
 
     if not pcm or len(pcm) < rate:      # less than a second of audio
+        _latency_set("stt", 0.0)
         return "", language
+    t_stt = time.perf_counter()
     pcm = _autogain(pcm)                # quiet mic -> boost for Google
     rec = sr.Recognizer()
     rec.operation_timeout = 20           # never hang forever on the network
@@ -1356,6 +1560,7 @@ def transcribe(pcm: bytes, rate: int, language: str) -> tuple[str, str]:
             if text and _looks_like_speech(text):
                 if lang != language:
                     logger.info("transcribed via fallback lang %s", lang)
+                _latency_set("stt", _latency_ms_since(t_stt))
                 return text, lang
             if text:
                 logger.info("discarded noise hallucination from %s: %r", lang, text)
@@ -1363,6 +1568,11 @@ def transcribe(pcm: bytes, rate: int, language: str) -> tuple[str, str]:
             continue                     # this language did not get it
         except sr.RequestError as exc:
             errors.append(f"{lang}: {exc}")
+    # Google ne nahi samjha (ya network down) — offline vosk fallback.
+    offline = _transcribe_offline(pcm, rate, language)
+    _latency_set("stt", _latency_ms_since(t_stt))
+    if offline:
+        return offline, language
     if errors and len(errors) == len(tried):
         raise RuntimeError(
             "speech service unavailable (" + "; ".join(errors) + ")")
@@ -1554,6 +1764,213 @@ def _open_youtube(query: str, used_lang: str) -> str:
                      f"YouTube par '{query}' khol raha hoon.")
 
 
+# --- media playback control (Phase 3: YouTube playback commands) --------
+# VK_MEDIA_* keys system-level jaate hain (browser ka active tab YouTube
+# ho to player control hota hai). Verification HONEST chain:
+#   1) Windows media session (winrt) — exact title + Playing/Paused
+#   2) YouTube window title (EnumWindows) + browser audio active-state
+#      (pycaw) — heuristic
+#   3) sirf "key bheja" — state verify na ho sake toh saaf bolte hain.
+_VK_MEDIA = {"next": 0xB0, "prev": 0xB1, "stop": 0xB2, "play_pause": 0xB3,
+             "mute": 0xAD, "vol_down": 0xAE, "vol_up": 0xAF}
+_YT_CTX = ("video", "youtube", "یوٹیوب", "ویڈیو", "gaana", "گانا", "song",
+           "music", "playback", "clip", "reels", "audio")
+
+
+def _media_key(action: str) -> bool:
+    """Playback control: pehle Windows media session (exact, app ko
+    seedha command), fallback = VK_MEDIA_* keys. True = command accept
+    hui (verify state alag se _playback_state se hoti hai)."""
+    # --- 1) winrt session control (Phase 3: exact + verified) --------
+    if action in ("play_pause", "stop", "next", "prev", "resume"):
+        try:
+            import asyncio
+
+            from winrt.windows.media.control import (
+                GlobalSystemMediaTransportControlsSessionManager as _Mgr)
+
+            async def _act() -> bool:  # noqa: ANN202
+                mgr = await _Mgr.request_async()
+                session = mgr.get_current_session()
+                if session is None:
+                    return False
+                if action == "play_pause":
+                    st = int(session.get_playback_info().playback_status)
+                    # 4 = Playing (Closed0/Open1/Changing2/Stopped3/
+                    # Playing4/Paused5) — playing ho toh pause, warna play
+                    ok = await (session.try_pause_async() if st == 4
+                                else session.try_play_async())
+                elif action in ("resume",):
+                    ok = await session.try_play_async()
+                elif action == "stop":
+                    ok = await session.try_stop_async()
+                elif action == "next":
+                    ok = await session.try_skip_next_async()
+                else:
+                    ok = await session.try_skip_previous_async()
+                return bool(ok)
+
+            _loop = asyncio.new_event_loop()
+            try:
+                done = _loop.run_until_complete(_act())
+            finally:
+                _loop.close()
+            if done:
+                logger.info("winrt media control accepted: %s", action)
+                return True
+            # session nahi ya command reject — keys pe jao
+        except Exception as exc:  # noqa: BLE001 — fallback chalti rahe
+            logger.debug("winrt control unavailable (%s) — media keys", exc)
+    # --- 2) media keys (system-level; vol/mute yahin se) -------------
+    vk = _VK_MEDIA.get(action if action != "resume" else "play_pause")
+    if vk is None:
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        user32.keybd_event(vk, 0, 0, 0)          # down
+        user32.keybd_event(vk, 0, 2, 0)          # up (KEYEVENTF_KEYUP)
+        logger.info("media key sent: %s (vk 0x%02X)", action, vk)
+        return True
+    except Exception as exc:  # noqa: BLE001 — key must never break the loop
+        logger.info("media key %s failed: %s", action, exc)
+        return False
+
+
+def _window_titles_contains(needle: str) -> list[str]:
+    """Visible window titles jo needle (lowercase match) contain karein."""
+    import ctypes
+    import ctypes.wintypes as wt
+
+    found: list[str] = []
+    enum_proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+
+    def _cb(hwnd, _lparam):  # noqa: ANN001 — ctypes signature
+        try:
+            if not ctypes.windll.user32.IsWindowVisible(hwnd):
+                return True
+            buf = ctypes.create_unicode_buffer(512)
+            ctypes.windll.user32.GetWindowTextW(hwnd, buf, 512)
+            if needle in buf.value.lower():
+                found.append(buf.value)
+        except Exception:  # noqa: BLE001 — ek window fail = skip
+            pass
+        return True
+
+    try:
+        ctypes.windll.user32.EnumWindows(enum_proc(_cb), 0)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("EnumWindows failed: %s", exc)
+    return found
+
+
+def _playback_state() -> str:
+    """Best-effort playback verification — jo verify ho sake sach wahi."""
+    # 1) Windows media session (exact) — python-winrt, agar installed ho.
+    try:
+        import asyncio
+
+        from winrt.windows.media.control import (
+            GlobalSystemMediaTransportControlsSessionManager as _Mgr)
+
+        async def _grab():  # noqa: ANN202
+            mgr = await _Mgr.request_async()
+            session = mgr.get_current_session()
+            if session is None:
+                return None
+            # python-winrt: async property getters (get_ nahi chalta)
+            props = await session.try_get_media_properties_async()
+            status = session.get_playback_info().playback_status
+            app = session.source_app_user_model_id
+            return f"{props.title} [{status}] app={app}"
+
+        _loop = asyncio.new_event_loop()
+        try:
+            info = _loop.run_until_complete(_grab())
+        finally:
+            _loop.close()
+        if info:
+            return f"media-session {info}"
+    except Exception as exc:  # noqa: BLE001 — fallback chain chalti rahe
+        logger.debug("winrt media session unavailable: %s", exc)
+    # 2) YouTube window + browser audio state (heuristic, honest label).
+    wins = _window_titles_contains("youtube")
+    try:
+        from pycaw.pycaw import AudioUtilities
+        active = False
+        for sess in AudioUtilities.GetAllSessions():
+            proc = sess.Process
+            name = ((proc.name() if proc else "") or "").lower()
+            if name in ("chrome.exe", "msedge.exe", "firefox.exe",
+                        "brave.exe", "opera.exe"):
+                state = sess.State
+                # pycaw int deta hai: 0=Inactive 1=Active 2=Expired;
+                # kuch versions enum-like. Dono handle karo.
+                if isinstance(state, int):
+                    if state == 1:
+                        active = True
+                        break
+                else:
+                    sname = str(getattr(state, "name", state))
+                    if sname.endswith("Active") and "Inactive" not in sname:
+                        active = True
+                        break
+        if wins:
+            return (f"window {wins[0][:50]!r}, browser audio "
+                    f"{'ACTIVE (playing?)' if active else 'silent (paused?)'}"
+                    " — heuristic, player state exact nahi")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("pycaw probe failed: %s", exc)
+        if wins:
+            return f"window {wins[0][:50]!r} — state verify nahi ho paya"
+    if wins:
+        return f"window {wins[0][:50]!r} — state verify nahi ho paya"
+    return "koi YouTube window nahi mili"
+
+
+def _yt_control(t: str) -> str | None:
+    """Command media-control hai (YouTube/video context ke saath)? -> action."""
+    if not any(c in t for c in _YT_CTX):
+        return None
+    if any(p in t for p in ("next", "agla ", "agli ", "skip")):
+        return "next"
+    if any(p in t for p in ("previous", "prev", "pichla", "pichli",
+                            "last video", "waps")):
+        return "prev"
+    if any(p in t for p in ("mute", "sound off", "awaaz band", "silent")):
+        return "mute"
+    if any(p in t for p in ("volume up", "awaaz barha", "louder")):
+        return "vol_up"
+    if any(p in t for p in ("volume down", "awaaz kam", "quieter")):
+        return "vol_down"
+    if any(p in t for p in ("stop", "band karo", "band kardo")):
+        return "stop"
+    if any(p in t for p in ("pause", "resume", "chalu karo", "continue")):
+        return "play_pause"
+    return None
+
+
+_MEDIA_LABELS = {
+    "play_pause": ("Play/pause toggled", "Play/pause kiya"),
+    "stop": ("Playback stopped", "Playback rok diya"),
+    "next": ("Next track", "Agla gaana"),
+    "prev": ("Previous track", "Pichla gaana"),
+    "vol_up": ("Volume up", "Awaaz barha di"),
+    "vol_down": ("Volume down", "Awaaz kam ki"),
+    "mute": ("Muted", "Mute kiya"),
+}
+
+
+def _media_reply(action: str, used_lang: str) -> str:
+    """Key bhejo + jo verify ho sake state bolo (honest, kabhi jhoot nahi)."""
+    en, roman = _MEDIA_LABELS.get(action, (action, action))
+    base = _say_lang(used_lang, en + ".", roman + ".")
+    if not _media_key(action):
+        return _say_lang(used_lang, "Could not send the media key.",
+                         "Media key nahi bhej saka.")
+    return f"{base} ({_playback_state()})"
+
+
 def _open_whatsapp() -> bool:
     """WhatsApp desktop app, warna WhatsApp Web fallback."""
     try:
@@ -1581,6 +1998,23 @@ def local_command(text: str, used_lang: str) -> str | None:
     if not t or len(t) > 90:
         return None
     guarded = any(w in t for w in _GUARD_WORDS)
+
+    # --- media playback control (Phase 3: YouTube pause/resume/...) ----
+    # Context word (video/youtube/song...) ZAROORI hai — warna generic
+    # "volume up"/"stop" TTS wale hi rehte. YouTube open se PEHLE check
+    # ("youtube pause" = control, naya tab kholna nahi).
+    media_action = _yt_control(t)
+    if media_action is not None:
+        return _media_reply(media_action, used_lang)
+
+    # --- WhatsApp send flow (Phase 3) — guard words se PEHLE ----------
+    # "bhejo/send" ab server par nahi jaata: contact lookup -> readback
+    # -> approval (default DENY) -> official deep link -> verify.
+    # "whatsapp kholo" (sirf open) yahan nahi aata — handle() None
+    # return karta hai aur apps section khulta hai.
+    wa_reply = wa_flow.handle(t, used_lang)
+    if wa_reply is not None:
+        return wa_reply
 
     # --- apps / URLs (0 second) ------------------------------------
     if not guarded:
@@ -1747,6 +2181,41 @@ def run_command_on_server(server: str, token: str, text: str,
     return reply
 
 
+def _flush_replies(stream) -> None:
+    """Queued background replies bol do + apna echo mic se drain karo.
+
+    wait_for_wake aur run_voice_loop dono isse call karte hain — isliye
+    background dispatch ka jawab minutes tak nahi atka (wake scan ke
+    beech me bhi turant bolta hai). Mic isi thread par hai, toh drain
+    safe hai.
+    """
+    while _REPLY_Q:
+        orig, reply, anchor, srv = _REPLY_Q.popleft()
+        _latency_set("server", srv)
+        if anchor is not None:
+            _latency_set("e2e", _latency_ms_since(anchor))
+        _log_latency()
+        logger.info("reply: %s", reply)
+        record_command_history(orig, reply)
+        speak(reply)
+        # Echo guard: SAPI async hai — text-length estimate tak mic
+        # deaf rakho, warna lambi reply ke baach ki echo wake ko dobara
+        # trigger karti thi (observed: wake 1-3s after every reply).
+        _drain(stream, min(25.0, max(3.0, 0.06 * len(reply) + 1.0)))
+
+
+def _dispatch_bg(server: str, token: str, text: str, used_lang: str) -> None:
+    """Background server dispatch — reply queue me, loop kabhi block nahi."""
+    t_srv = time.perf_counter()
+    try:
+        reply = run_command_on_server(server, token, text,
+                                      locale=_locale_for(used_lang))
+    except Exception as exc:  # noqa: BLE001 — queue me honest failure
+        logger.error("background dispatch failed: %s", exc)
+        reply = "I could not complete that command."
+    _REPLY_Q.append((text, reply, _T0, _latency_ms_since(t_srv)))
+
+
 def acquire_lock(name: str) -> bool:
     """Single-instance guard: two listeners would fight over the microphone.
 
@@ -1816,6 +2285,10 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                 if _CTRL["quit"]:
                     logger.info("quit requested — listener stopping")
                     break
+                if _REPLY_Q:
+                    # Background dispatch ka jawab aa chuka hai — turant
+                    # bol do, phir wake scan (mic loop kabhi block nahi).
+                    _flush_replies(stream)
                 if _CTRL["muted"]:
                     _drain(stream, 0.4)
                     time.sleep(0.2)
@@ -1824,6 +2297,7 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                     _CTRL["ptt"] = False
                     detected, noise, pre_pcm, pre_text, pre_lang = (
                         True, 30.0, b"", None, language)
+                    _T0 = time.perf_counter()
                     logger.info("push-to-talk — recording without wake word")
                 else:
                     detected, noise, pre_pcm, pre_text, pre_lang = wait_for_wake(
@@ -1837,12 +2311,14 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                 if not detected:
                     break
                 logger.info("wake word detected")
+                _T0 = time.perf_counter()
                 # Order matters: drop the wake-word tail, THEN chime and
                 # keep its ring-down â€” any post-wake "calibration" lands
                 # on the user's command and inflates the threshold. The
                 # noise floor comes from wait_for_wake instead.
                 wake_tail = _drain(stream, 0.3)
                 chime()
+                _latency_set("wake", _latency_ms_since(_T0))
                 ringdown = _drain(stream, 0.5)
                 pcm, speech_s = record_command(
                     stream, rate, noise=noise,
@@ -1893,9 +2369,14 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                         break
                     continue
                 logger.info("heard (%s): %s", used_lang, text)
+                t_ready = time.perf_counter()
                 # Pehle local fast path — app/URL/chitchat 0 second me.
                 fast = local_command(text, used_lang)
                 if fast is not None:
+                    _latency_set("dispatch", _latency_ms_since(t_ready))
+                    if _T0 is not None:
+                        _latency_set("e2e", _latency_ms_since(_T0))
+                    _log_latency()
                     logger.info("local reply: %s", fast)
                     record_command_history(text, fast)
                     if use_tts:
@@ -1906,30 +2387,37 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                     if once:
                         break
                     continue
+                _latency_set("ack", _latency_ms_since(t_ready))
                 if use_tts:
-                    # Server ko jawab aane me 30-90s lagte hain (CPU par
-                    # local LLM) — turant chhota ack bolke user ko pata
-                    # chale ke Jarvis ne sun liya aur kaam kar raha hai.
+                    # Spec: samajhne par TURANT ack — user ko pata chale
+                    # ke Jarvis ne sun liya; asli kaam background me chalega.
                     # Warna chupi hui wait hi "no response" lagti thi.
-                    ack = ("Ji, ek moment." if used_lang.startswith(("ur", "hi"))
-                           else "One moment, please.")
+                    ack = "Samajh gaya. Main kaam shuru kar raha hoon."
                     logger.info("ack: %s", ack)
                     speak(ack)
-                reply = run_command_on_server(
-                    server, token, text, locale=_locale_for(used_lang))
-                logger.info("reply: %s", reply)
-                record_command_history(text, reply)
-                if use_tts:
-                    speak(reply)
-                    # Our own voice through the speakers re-triggers the
-                    # wake model (observed: wake 1-3s after every reply,
-                    # then an endless "nothing understood" loop). Deafen
-                    # long enough for the echo to die.
-                    _drain(stream, 3.0)
-                else:
-                    print(reply)
                 if once:
+                    # CLI/test path: yahan jawab aane tak rukna zaroori hai.
+                    t_srv = time.perf_counter()
+                    reply = run_command_on_server(
+                        server, token, text, locale=_locale_for(used_lang))
+                    _latency_set("server", _latency_ms_since(t_srv))
+                    if _T0 is not None:
+                        _latency_set("e2e", _latency_ms_since(_T0))
+                    _log_latency()
+                    logger.info("reply: %s", reply)
+                    record_command_history(text, reply)
+                    if use_tts:
+                        speak(reply)
+                        _drain(stream, 3.0)
+                    else:
+                        print(reply)
                     break
+                # Background dispatch: server call (30-180s) loop ko kabhi
+                # block nahi karta — mic wake-scan me alive rehta hai,
+                # jawab _REPLY_Q se bola jayega (wait_for_wake ke andar bhi).
+                threading.Thread(target=_dispatch_bg, daemon=True,
+                                 args=(server, token, text, used_lang),
+                                 name="voice-dispatch").start()
             except MicStalled as exc:
                 # Self-heal: a stale endpoint handle is silently dead.
                 # Reopening picks up the current default device.
@@ -2096,6 +2584,45 @@ def self_test() -> int:
     return 0 if ok else 1
 
 
+def list_mics() -> int:
+    """`--list-mics`: input devices + kaun sa mic_device config se pick
+    hua (Phase 2 selection ka user-facing view)."""
+    try:
+        import pyaudio
+    except ImportError:
+        print("PyAudio not installed — mic listing unavailable.")
+        return 1
+    try:
+        pref = str(load_voice_config().get("mic_device", "") or "")
+    except Exception:  # noqa: BLE001
+        pref = ""
+    print(f"mic_device config: {pref or '(auto)'}")
+    pa = pyaudio.PyAudio()
+    try:
+        try:
+            default = pa.get_default_input_device_info().get("index", -1)
+        except Exception:  # noqa: BLE001 — koi default hi nahi
+            default = -1
+        pref_num = pref.lstrip("-").isdigit()
+        for i in _input_devices(pa):
+            try:
+                name = str(pa.get_device_info_by_index(i).get("name", ""))
+            except Exception:  # noqa: BLE001
+                continue
+            live = _mic_live(pa, i, seconds=0.6)
+            marks = []
+            if i == default:
+                marks.append("default")
+            if pref and ((pref_num and int(pref) == i)
+                         or (not pref_num and pref.lower() in name.lower())):
+                marks.append("SELECTED")
+            print(f"  [{i:>3}] {name}  {'LIVE' if live else 'silent'}"
+                  f"{'  ' + ' '.join(marks) if marks else ''}")
+    finally:
+        pa.terminate()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="JARVIS X always-on voice listener")
     parser.add_argument("--server", default="",
@@ -2121,7 +2648,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--history", action="store_true",
                         help="print recent voice commands and exit")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--list-mics", action="store_true",
+                        help="input mic devices + current mic_device pick")
+    parser.add_argument("--approve", action="store_true",
+                        help="WhatsApp flow: approval already given (CLI)")
     args = parser.parse_args(argv)
+
+    if args.approve:
+        wa_flow.AUTO_APPROVE = True
+
+    if args.list_mics:
+        return list_mics()
 
     if args.self_test:
         return self_test()
@@ -2142,12 +2679,18 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("text command: %s", args.text)
         # Same order as the live loop: local fast path first (0 seconds),
         # server only when the command really needs the AI.
+        t_disp = time.perf_counter()
         fast = local_command(args.text, wake["language"])
         if fast is not None:
+            _latency_set("dispatch", _latency_ms_since(t_disp))
+            _log_latency()
             logger.info("local reply: %s", fast)
             reply = fast
         else:
+            t_srv = time.perf_counter()
             reply = run_command_on_server(server, token, args.text)
+            _latency_set("server", _latency_ms_since(t_srv))
+            _log_latency()
         logger.info("reply: %s", reply)
         if args.no_speak:
             print(reply)

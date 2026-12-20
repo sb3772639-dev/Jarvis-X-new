@@ -316,11 +316,12 @@ def test_tts_engine_start_applies_settings_and_speaks_base64(monkeypatch):
 
     assert engine.start() is True
     assert bridge.started is True
-    # saved settings live apply hoti hain (defaults: rate 0, volume 100)
-    assert bridge.sent[:2] == ["RATE 0", "VOLUME 100"]
+    # saved settings live apply hoti hain (defaults: rate 0, volume 100,
+    # voice "" = installed default — Phase 2: voice selection bhi)
+    assert bridge.sent[:3] == ["RATE 0", "VOLUME 100", "VOICE "]
 
     assert engine.speak("Hello World") is True
-    say = bridge.sent[2]
+    say = bridge.sent[3]
     assert say.startswith("SAY ")
     payload = say.split(" ", 1)[1]
     assert base64.b64decode(payload).decode("utf-8") == "Hello World"
@@ -378,11 +379,12 @@ def test_voice_settings_clamp_persist_and_bump(monkeypatch, tmp_path):
 
     # corrupt file -> honest defaults
     voice.VOICE_SETTINGS_PATH.write_text("{not json", encoding="utf-8")
-    assert voice.load_voice_settings() == {"rate": 0, "volume": 100}
+    assert voice.load_voice_settings() == {"rate": 0, "volume": 100,
+                                           "voice": ""}
 
     # clamp on save
     saved = voice.save_voice_settings({"rate": 99, "volume": -5})
-    assert saved == {"rate": 10, "volume": 0}
+    assert saved == {"rate": 10, "volume": 0, "voice": ""}
     assert voice.load_voice_settings() == saved
 
     # persist + bump + clamp at the edge
@@ -455,7 +457,8 @@ def test_local_voice_control_phrases(monkeypatch, tmp_path):
     assert r and "speed" in r.lower()
     r = voice.local_command("volume up", "en-US")
     assert r and "volume" in r.lower()
-    assert voice.load_voice_settings() == {"rate": 1, "volume": 100}
+    assert voice.load_voice_settings() == {"rate": 1, "volume": 100,
+                                           "voice": ""}
 
     # business question kabhi chori nahi — server ko jati hai
     r = voice.local_command("volume up for the invoice summary", "en-US")
@@ -490,7 +493,9 @@ def test_voice_config_defaults_persist_and_clamp(monkeypatch, tmp_path):
     cfg = voice.load_voice_config()
     assert cfg == {"wake_threshold": 0.15, "wake_need": 1,
                    "stt_language": "en-IN", "ptt_hotkey": "f8",
-                   "mic_gain_db": 20}
+                   "mic_gain_db": 20, "mic_device": "",
+                   "endpoint_pre_s": 5.0, "endpoint_fluent_s": 1.0,
+                   "endpoint_pause_s": 4.5}
     assert (tmp_path / "voice_config.json").exists()
 
     # user edits respected

@@ -877,3 +877,44 @@ har feature real backend endpoint ya real external API call karta hai
    OAuth + pipeline complete hain).
 10. 🔴 **Docker build / CI run / load testing / PostgreSQL apply** —
     #7, #8, #11, #13 me pehle se documented, abhi bhi pending.
+
+
+## 36. 🟡 Part 1 (2026-12-20) — Phase 2 voice overhaul + Phase 3 YouTube/WhatsApp (naya)
+
+**Kya naya banaya:**
+1. Latency instrumentation: har command ka `latency:` log line
+   (wake/stt/endpoint/ack/dispatch/server/e2e) targets ke verdict ke
+   saath (wake<500ms, stt<1500ms, ack<1000ms, local dispatch<500ms).
+2. Instant ack "Samajh gaya. Main kaam shuru kar raha hoon." + background
+   dispatch (server call ab loop ko block nahi karta — mic wake-scan me
+   alive rehta hai, jawab _REPLY_Q se bolta hai, wait_for_wake ke andar
+   bhi flush hota hai).
+3. Adaptive endpoint: fluent command = 1s rukawat, fragmented/short =
+   3-5s (endpoint_fluent_s / endpoint_pause_s / endpoint_pre_s config).
+4. Mic device selection (voice_config `mic_device` + `--list-mics`).
+5. STT fallback: Google cascade fail/khali -> offline vosk (en-IN model
+   %LOCALAPPDATA%\JarvisX\models me installed). Urdu offline model
+   NOT IMPLEMENTED (honest "").
+6. TTS engine v2: VOICE command (voice selection), settings me `voice`
+   key; v1 script sirf ek baar upgrade hota hai (user edit preserve).
+7. YouTube playback control: media keys (pause/resume/next/prev/volume/
+   mute/stop) + honest verification chain (winrt media session ->
+   window+pycaw heuristic -> "verify nahi" kabhi jhoot nahi).
+8. WhatsApp approval-send flow (desktop/whatsapp.py): contact lookup
+   (2 match = poochho), draft+readback, approval (default DENY, 3 min
+   TTL), official deep link only (whatsapp:// -> wa.me), window+Enter
+   verify, 15-min duplicate block, pending recovery ("whatsapp retry"),
+   trusted-contact rules (default OFF). CLI: `--approve`, `--dry-run`.
+
+**Abhi bhi BLOCKED / pending (honest):**
+- Physical voice E2E (wake, speaker, echo feel) — user hardware chahiye.
+- WhatsApp LIVE send — real contact + user approval chahiye (dummy
+  number par hi test kiya gaya hai).
+- Winrt media session browser tab ka exact state nahi pakadta —
+  fallback heuristic hai (label me likha hota hai).
+- Backend WhatsApp Cloud API — Meta keys absent (#28 jaari).
+- Frontend tests, integrations/MCP tests — 0 (inventory section 7/8).
+
+**Proof:** test_voice_controls.py 32 + test_voice_phase23.py 12 +
+test_whatsapp_flow.py 11 = 55 voice/WhatsApp tests green; baseline
+full suite 375 passed (dobara chalaya, checkpoint results nahi maane).
