@@ -2388,6 +2388,13 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                         break
                     continue
                 _latency_set("ack", _latency_ms_since(t_ready))
+                if not once:
+                    # Background dispatch PEHLE start karo — server call
+                    # ack playback ke saath overlap hoti hai (e2e bachta
+                    # hai), jawab _REPLY_Q se flush hoga.
+                    threading.Thread(target=_dispatch_bg, daemon=True,
+                                     args=(server, token, text, used_lang),
+                                     name="voice-dispatch").start()
                 if use_tts:
                     # Spec: samajhne par TURANT ack — user ko pata chale
                     # ke Jarvis ne sun liya; asli kaam background me chalega.
@@ -2395,6 +2402,11 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                     ack = "Samajh gaya. Main kaam shuru kar raha hoon."
                     logger.info("ack: %s", ack)
                     speak(ack)
+                    # Echo guard (bugfix 2026-12-21): ack ke bina drain
+                    # wake-scan echo ko turant score karta tha — observed
+                    # phantom wake ~4s after EVERY ack (score 0.99 on our
+                    # own voice) → junk capture → server spam loop.
+                    _drain(stream, 3.0)
                 if once:
                     # CLI/test path: yahan jawab aane tak rukna zaroori hai.
                     t_srv = time.perf_counter()
@@ -2412,12 +2424,7 @@ def run_voice_loop(server: str, token: str, language: str = "en-US",
                     else:
                         print(reply)
                     break
-                # Background dispatch: server call (30-180s) loop ko kabhi
-                # block nahi karta — mic wake-scan me alive rehta hai,
-                # jawab _REPLY_Q se bola jayega (wait_for_wake ke andar bhi).
-                threading.Thread(target=_dispatch_bg, daemon=True,
-                                 args=(server, token, text, used_lang),
-                                 name="voice-dispatch").start()
+                # Background dispatch already started above (ack overlap).
             except MicStalled as exc:
                 # Self-heal: a stale endpoint handle is silently dead.
                 # Reopening picks up the current default device.
