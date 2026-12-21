@@ -1972,11 +1972,26 @@ def _media_reply(action: str, used_lang: str) -> str:
 
 
 def _open_whatsapp() -> bool:
-    """WhatsApp desktop app, warna WhatsApp Web fallback."""
+    """WhatsApp desktop app (user ka logged-in session), warna Web
+    fallback."""
     try:
         os.startfile("whatsapp:")  # protocol registered by the installer
         return True
     except OSError:
+        pass
+    # Microsoft Store WhatsApp (AppsFolder launch) — exe path nahi hota
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-StartApps | Where-Object Name -like 'WhatsApp*').AppID"],
+            capture_output=True, text=True, timeout=15)
+        lines = [x.strip() for x in (out.stdout or "").splitlines()
+                 if x.strip()]
+        if lines:
+            subprocess.Popen(["explorer.exe",
+                              f"shell:AppsFolder\\{lines[0]}"])
+            return True
+    except Exception:  # noqa: BLE001
         pass
     for exe in (
         Path(os.environ.get("LOCALAPPDATA", "")) / "WhatsApp" / "WhatsApp.exe",
@@ -1995,7 +2010,7 @@ def _open_whatsapp() -> bool:
 def local_command(text: str, used_lang: str) -> str | None:
     """Turant jawab/kaam agar command local hai — warna None (server ko)."""
     t = re.sub(r"\s+", " ", (text or "").strip().lower())
-    if not t or len(t) > 90:
+    if not t:
         return None
     guarded = any(w in t for w in _GUARD_WORDS)
 
@@ -2012,9 +2027,13 @@ def local_command(text: str, used_lang: str) -> str | None:
     # -> approval (default DENY) -> official deep link -> verify.
     # "whatsapp kholo" (sirf open) yahan nahi aata — handle() None
     # return karta hai aur apps section khulta hai.
+    # NOTE: length guard (90) iske BAAD hai — dictation lambi ho sakti
+    # hai ("owner ko message karo ...") aur flow tab bhi chalna chahiye.
     wa_reply = wa_flow.handle(t, used_lang)
     if wa_reply is not None:
         return wa_reply
+    if len(t) > 90:
+        return None
 
     # --- apps / URLs (0 second) ------------------------------------
     if not guarded:

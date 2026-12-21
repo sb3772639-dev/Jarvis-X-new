@@ -3,8 +3,12 @@
 Voice se: "whatsapp par <naam> ko <message> bhejo"
 
 Flow (koi bhi step chhootta nahi):
-  1. contact lookup   — contacts.json; 0 match = honest "nahi mila",
-                        2+ match = POOCHHA jaata hai kaun (clarify state)
+  1. contact lookup   — contacts.json + Windows People store (naam se,
+                        jaise "ahsan ko message karo"); 0 match = honest
+                        "nahi mila" + save-phrase, 2+ match = POOCHHA
+                        jaata hai kaun (clarify state)
+  1b. contact save    — "contact save karo ahsan 03001234567" voice se
+                        contacts.json me hamesha ke liye
   2. draft + readback — message bol kar sunaya jaata hai
   3. approval         — user ko "haan bhej do" bolna hota hai (default
                         DENY). Trusted-contact rule (whatsapp_rules.json)
@@ -73,14 +77,233 @@ def _save(path: Path, data) -> bool:
         return False
 
 
+def _norm_phone(raw: str) -> str:
+    """Phone ko digits (E.164-ish) me: '+92 3xx' -> '923xx',
+    '03001234567' (PK local) -> '923001234567'."""
+    d = re.sub(r"\D", "", str(raw or ""))
+    if d.startswith("00"):
+        d = d[2:]
+    if d.startswith("0") and len(d) >= 11:        # PK: 03xxxxxxxxx
+        d = "92" + d[1:]
+    if len(d) == 10 and d.startswith("3"):        # 3xxxxxxxxx
+        d = "92" + d
+    return d
+
+
+# Windows People store ka lazy cache (1 read per process; [] = available
+# nahi / permission nahi — WhatsApp ka apna DB encrypted hai, isliye yeh
+# official fallback hai jab user apne contacts laptop par sync rakhe hon).
+_WIN_CONTACTS: list[dict] | None = None
+
+
+def _windows_contacts() -> list[dict]:
+    """Windows People store ke contacts (naam + phone). Koi bhi error ->
+    [] (feature optional hai, flow crash NAHI hona chahiye)."""
+    global _WIN_CONTACTS
+    if _WIN_CONTACTS is not None:
+        return _WIN_CONTACTS
+    out: list[dict] = []
+    try:
+        import asyncio
+        from winrt.windows.applicationmodel.contacts import (
+            ContactManager, ContactStoreAccessType)
+
+        async def _read():
+            store = await ContactManager.request_store_async(
+                ContactStoreAccessType.ALL_CONTACTS_READ_ONLY)
+            if store is None:
+                return []
+            reader = store.get_contact_reader()
+            rows_all = []
+            while True:
+                batch = await reader.read_batch_async()
+                rows = list(batch.contacts)
+                if not rows:
+                    break
+                rows_all.extend(rows)
+                if len(rows_all) > 1000:          # sanity cap
+                    break
+            return rows_all
+
+        loop = asyncio.new_event_loop()
+        try:
+            rows = loop.run_until_complete(_read())
+        finally:
+            loop.close()
+        for c in rows:
+            name = (c.display_name or "").strip()
+            phones = [p.value for p in c.phones if getattr(p, "value", None)]
+            if name and phones:
+                out.append({"name": name, "phone": _norm_phone(phones[0])})
+    except Exception as exc:  # noqa: BLE001 — winrt/permission kuch bhi
+        logger.debug("windows contacts unavailable: %s", exc)
+        out = []
+    _WIN_CONTACTS = out
+    return out
+
+
 def load_contacts() -> list[dict]:
+    """contacts.json + Windows People store — dono sources, phone se
+    dedupe (json pehle, aapka saved naam priority me)."""
     raw = _load(CONTACTS_PATH, [])
-    out = []
+    out: list[dict] = []
+    seen: set[str] = set()
     for item in raw if isinstance(raw, list) else []:
         if isinstance(item, dict) and item.get("name") and item.get("phone"):
-            out.append({"name": str(item["name"]).strip(),
-                        "phone": re.sub(r"\D", "", str(item["phone"]))})
+            phone = _norm_phone(item["phone"])
+            if phone and phone not in seen:
+                seen.add(phone)
+                out.append({"name": str(item["name"]).strip(),
+                            "phone": phone})
+    for c in _windows_contacts():
+        if c.get("phone") and c["phone"] not in seen:
+            seen.add(c["phone"])
+            out.append(c)
     return out
+
+
+def save_contact(name: str, phone: str) -> dict:
+    """Voice se contact save: 'contact save karo ahsan 03001234567'.
+    Number pehle se kisi aur naam se hai toh update ho jaata hai."""
+    name = str(name).strip()
+    phone = _norm_phone(phone)
+    raw = _load(CONTACTS_PATH, [])
+    rows = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+    rows = [r for r in rows
+            if _norm_phone(str(r.get("phone", ""))) != phone]
+    rows.append({"name": name, "phone": phone})
+    _save(CONTACTS_PATH, rows)
+    logger.info("contact saved: %s -> %s", name, phone)
+    return {"name": name, "phone": phone}
+
+
+# ------------------------------------------- WhatsApp Web contact import
+# Chrome me logged-in WhatsApp Web ka LOCAL IndexedDB padhna (user ke apne
+# laptop par, user ke apne session se — koi auth bypass nahi, kuch modify
+# nahi). Record format: '"' lenbyte text (WhatsApp Web ke string records).
+_JID8 = re.compile(rb"(\d{9,15})@(?:s\.)?whatsapp\.net")
+_JID_ANY = re.compile(rb"\d{4,24}@[a-z0-9_.]+")     # har jid = boundary
+_JID16 = re.compile(rb"(?:[\x30-\x39]\x00){9,15}@\x00(?:s\x00\.\x00)?"
+                    rb"(?:w\x00h\x00a\x00t\x00s\x00a\x00p\x00p\x00\.\x00)"
+                    rb"n\x00e\x00t")
+_NAME_KEYS = (b"pushname", b"name", b"fullName", b"firstName",
+              b"displayName", b"notifyName", b"verifiedName",
+              b"businessName")
+_BAD_NAME = re.compile(
+    r"^(whatsapp|modelid|true|false|undefined|null|contact|message"
+    r"|status|online|typing|recording)$", re.I)
+_HEX_NAME = re.compile(r"^[A-F0-9]{6,}$")
+_WAWEB_ROOT = Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / \
+    "Chrome" / "User Data"
+
+
+def _keyed_strings(window: bytes, key: bytes) -> list[str]:
+    """key ke baad value nikalo — dono forms:
+    (a) utf8:   '"' len text   (tag+len+text format)
+    (b) utf16:  key ke6 byte andar utf16 run (saved contact names)
+    Strict key-boundary: sig = '"' + len(key) + key (andar ke 'name' jaise
+    substring false-match se bachne ke liye)."""
+    out = []
+    sig = b"\x22" + bytes([len(key)]) + key
+    kp = window.find(sig)
+    while kp != -1:
+        after = kp + len(sig)
+        done = False
+        if after + 2 <= len(window) and window[after] == 0x22:
+            ln = window[after + 1]
+            if 2 <= ln <= 60:
+                val = window[after + 2:after + 2 + ln]
+                if len(val) == ln and all(0x20 <= b <= 0x7e for b in val):
+                    out.append(val.decode("ascii"))
+                    done = True
+        if not done and after + 8 <= len(window):
+            m = re.search(rb"(?:[\x20-\x7e]\x00){3,60}",
+                          window[after:after + 130])
+            if m is not None and m.start() <= 6:
+                try:
+                    s = m.group().decode("utf-16-le")
+                except UnicodeDecodeError:
+                    s = ""
+                if re.match(r"^[A-Za-z][A-Za-z0-9 .'\-()]{1,59}$", s):
+                    out.append(s)
+        kp = window.find(sig, kp + 1)
+    return out
+
+
+def scan_waweb_contacts(root: Path | None = None) -> dict[str, str]:
+    """Chrome profiles ke WhatsApp Web IndexedDB se {phone: pushname}.
+    Koi bhi error -> partial/empty (import optional hai, crash nahi)."""
+    root = Path(root) if root is not None else _WAWEB_ROOT
+    pairs: dict[str, str] = {}
+    profiles = [root / "Default"] + sorted(
+        p for p in root.glob("Profile *") if p.is_dir())
+    for prof in profiles:
+        idb = prof / "IndexedDB"
+        if not idb.is_dir():
+            continue
+        for origin in idb.glob("*whatsapp*"):
+            if not origin.is_dir():
+                continue
+            for f in origin.iterdir():
+                if f.suffix not in (".ldb", ".log"):
+                    continue
+                try:
+                    data = f.read_bytes()
+                except OSError:
+                    continue
+                bounds = []
+                for m in _JID_ANY.finditer(data):
+                    g = m.group()
+                    m8 = _JID8.match(g)      # phone-jid hi contact
+                    bounds.append((m.start(), m.end(),
+                                   m8.group(1).decode() if m8 else None))
+                for m in _JID16.finditer(data):   # utf16 jid = bhi contact
+                    try:
+                        s = m.group().decode("utf-16-le")
+                    except UnicodeDecodeError:
+                        s = ""
+                    m8 = re.match(r"(\d{9,15})@", s)
+                    bounds.append((m.start(), m.end(),
+                                   m8.group(1) if m8 else None))
+                bounds.sort()
+                for i, (_s, e, phone) in enumerate(bounds):
+                    if phone is None:
+                        continue              # utf16 jid = sirf boundary
+                    seg_end = (bounds[i + 1][0] if i + 1 < len(bounds)
+                               else len(data))
+                    window = data[e:min(seg_end, e + 500)]
+                    name = None
+                    for k in _NAME_KEYS:      # priority order
+                        cands = [c for c in _keyed_strings(window, k)
+                                 if not _BAD_NAME.match(c)
+                                 and not _HEX_NAME.match(c) and len(c) >= 2]
+                        if cands:
+                            name = cands[0]
+                            break
+                    if name and phone not in pairs:
+                        pairs[phone] = name
+    return pairs
+
+
+def import_waweb_contacts() -> dict:
+    """Scan results ko contacts.json me merge (jo number pehle se saved
+    hai uska naam NAHI badalta — user ki manually-saved entry priority)."""
+    found = scan_waweb_contacts()
+    raw = _load(CONTACTS_PATH, [])
+    rows = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+    have = {_norm_phone(str(r.get("phone", ""))) for r in rows}
+    added = []
+    for phone, name in sorted(found.items()):
+        p = _norm_phone(phone)
+        if p and p not in have and name:
+            rows.append({"name": name, "phone": p})
+            have.add(p)
+            added.append({"name": name, "phone": p})
+    if added:
+        _save(CONTACTS_PATH, rows)
+        logger.info("waweb import: %d scanned, %d added to contacts",
+                    len(found), len(added))
+    return {"scanned": len(found), "added": len(added), "rows": added}
 
 
 def load_rules() -> dict:
@@ -347,6 +570,51 @@ def parse_send_command(t: str) -> tuple[str, str] | None:
     return None
 
 
+def parse_save_command(t: str) -> tuple[str, str] | None:
+    """'contact save karo ahsan 0300 1234567' -> ('ahsan', '0300 1234567').
+
+    Gate: number-jaisa token (>=9 digits) + save/yaad verb + number/
+    contact/phone keyword — teeno, warna yeh send/save command nahi
+    (false-positive rok: 'file save karo' etc. yahan nahi aayega)."""
+    m = re.search(r"(?P<num>\+?\d[\d\s-]{7,17}\d)", t)
+    if not m:
+        return None
+    if not re.search(r"\b(save|saved|yaad)\b", t):
+        return None
+    if not re.search(r"\b(number|contact|phone|no)\b", t):
+        return None
+    name = t[:m.start()] + " " + t[m.end():]
+    name = re.sub(r"\b(save|saved|karo|kar|do|yaad|rakho|contact|number"
+                  r"|phone|no|ka|ke|ko|hai|se|wala|wali)\b", " ", name)
+    name = re.sub(r"\s+", " ", name).strip(" -,.:!'\"")
+    if not name or len(name) > 40:
+        return None
+    return name, m.group("num")
+
+
+def parse_loose_send(t: str) -> tuple[str, str] | None:
+    """Spec: 'jis ka number save hai, naam lekar message kar do' —
+    '<naam> ko message karo <text>' bina 'whatsapp' keyword ke.
+
+    GATE handle() lagata hai: naam CONTACTS me milna chahiye, warna yeh
+    WhatsApp command hi nahi (server/LLM aage badhega)."""
+    m = re.match(
+        r"^(?:whatsapp\s+(?:par|pe|per|on|me)\s+)?"
+        r"(?P<name>[a-z][a-z .'\-]{0,30}?)\s+ko\s+"
+        r"(?:whatsapp(?:\s+(?:par|pe|per|on|me))?\s+)?"
+        r"(?:message|msg|sandesh|paighaam)\s+"
+        r"(?:karo|ker\s+do|bhejo|bhej\s+do|kar\s+do|send\s+karo|send\s+do"
+        r"|likho|bhejna|karna)\s*(?P<msg>.+)$",
+        t)
+    if not m:
+        return None
+    name = m.group("name").strip(" .'-")
+    msg = m.group("msg").strip()
+    if not name or not msg or len(msg) > 300:
+        return None
+    return name, msg
+
+
 # ------------------------------------------------------------- flow
 def _reply(used_lang: str, en: str, roman: str) -> str:
     return roman if used_lang.startswith(("ur", "hi")) else en
@@ -415,19 +683,40 @@ def handle(text: str, used_lang: str = "en-US") -> str | None:
                       f"Pending message {row['phone']} ko: {row['text']!r}. "
                       "Retry ke liye boliye 'bhej do'.")
 
-    # --- naya send command -------------------------------------------
+    # --- contact save (voice se) — send se PEHLE ---------------------
+    # "contact save karo ahsan 0300 1234567" -> contacts.json me hamesha
+    # ke liye; readback me number suna diya jaata hai.
+    saved = parse_save_command(t)
+    if saved is not None:
+        c = save_contact(saved[0], saved[1])
+        return _reply(
+            used_lang,
+            f"Saved {c['name']} as {c['phone']}. Say: message "
+            f"{c['name']} <your message> to send on WhatsApp.",
+            f"{c['name']} ka number save kar liya: {c['phone']}. Ab "
+            f"boliye: '{c['name']} ko message karo ...' — WhatsApp par "
+            "chala jayega.")
+
+    # --- naya send command (whatsapp keyword WAALI ya naam-se waali) --
     parsed = parse_send_command(t)
+    loose = False
+    if parsed is None:
+        parsed = parse_loose_send(t)
+        loose = parsed is not None
     if parsed is None:
         return None
     name, msg = parsed
     matches = find_contacts(name)
     if not matches:
+        # WhatsApp-intent dikh raha hai (naam + message) — save ka raasta
+        # bolo, warna user phir se bolega aur server chup-chaap LLM ko
+        # de dega.
         return _reply(
             used_lang,
-            f"No contact named {name!r} in contacts.json. Add it: "
-            '{"name": "...", "phone": "+92..."}',
-            f"Contacts me {name!r} nahi mila. contacts.json me add "
-            'karein: {"name": "...", "phone": "+92..."}')
+            f"No contact named {name!r}. Say 'contact save karo "
+            f"{name} <number>' to add it (or edit contacts.json).",
+            f"Contact {name!r} nahi mila. Pehle boliye: 'contact save "
+            f"karo {name} number' — main save kar dunga.")
     if len(matches) > 1:
         _STATE.update({"mode": "wa_pick", "candidates": matches,
                        "message": msg, "ts": now})
@@ -488,11 +777,21 @@ def main(argv: list[str] | None = None) -> int:
                    help="list pending/failed messages")
     p.add_argument("--dry-run", action="store_true",
                    help="poora flow bina bheje — sirf plan dikhao")
+    p.add_argument("--import-waweb", action="store_true",
+                   help="Chrome ke WhatsApp Web session se contacts "
+                        "import karo (local read-only)")
     args = p.parse_args(argv)
 
     global AUTO_APPROVE
     if args.approve:
         AUTO_APPROVE = True
+    if args.import_waweb:
+        stats = import_waweb_contacts()
+        print(f"scanned: {stats['scanned']} named, "
+              f"added: {stats['added']} (existing skipped)")
+        for r in stats["rows"][:30]:
+            print(f"   + {r['name']!r} -> {r['phone']}")
+        return 0
     if args.pending:
         rows = load_pending()
         if not rows:

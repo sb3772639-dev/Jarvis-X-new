@@ -222,3 +222,122 @@ def test_failed_message_recovery_flow(tmp_path, monkeypatch):
     r2 = whatsapp.handle("bhej do", "en-US")
     assert "bhej diya" in r2.lower() or "sent" in r2.lower()
     assert whatsapp.load_pending() == []          # recover ho gaya
+
+
+# ------------------------------------------------------- contact save
+def test_save_contact_command(tmp_path):
+    r = whatsapp.handle("contact save karo ahsan 0300 1234567", "en-US")
+    assert r is not None
+    assert "ahsan" in r.lower()
+    assert "923001234567" in r              # PK 03.. -> 92.. normalized
+    rows = whatsapp.load_contacts()
+    assert any(c["name"] == "ahsan" and c["phone"] == "923001234567"
+               for c in rows)
+
+
+def test_save_variants_and_false_positives():
+    assert whatsapp.parse_save_command(
+        "save contact ali 03001112233") == ("ali", "03001112233")
+    name, num = whatsapp.parse_save_command(
+        "ali ka number save karo 0300 111 2233")
+    assert name == "ali" and whatsapp._norm_phone(num) == "923001112233"
+    # false positives = None (number/save keyword ke bina)
+    assert whatsapp.parse_save_command("ali ka status batao") is None
+    assert whatsapp.parse_save_command("file save karo") is None
+
+
+def test_save_then_name_based_send(tmp_path):
+    whatsapp.handle("contact save karo ahsan 03001234567", "en-US")
+    # bina 'whatsapp' keyword ke — sirf naam + message (spec)
+    r = whatsapp.handle("ahsan ko message karo kal milte hain", "en-US")
+    assert "kal milte hain" in r             # readback me message
+    assert whatsapp._STATE["mode"] == "wa_approve"
+    # approval ke bina KUCH send nahi hua
+    assert whatsapp._load(whatsapp.SENT_LOG_PATH, []) == []
+
+
+def test_unknown_name_send_guides_save_instead_of_none(tmp_path):
+    r = whatsapp.handle("ahsan ko message karo hello", "en-US")
+    assert r is not None                     # server ko blind nahi jaata
+    assert "contact save karo" in r.lower() or "save karo" in r.lower()
+    assert whatsapp._STATE["mode"] is None   # kuch draft hua hi nahi
+
+
+def test_loose_send_parse_gates():
+    assert whatsapp.parse_loose_send(
+        "ahsan ko message karo kal milte hain") == (
+        "ahsan", "kal milte hain")
+    # non-message sentences = None (server/LLM aage badhega)
+    assert whatsapp.parse_loose_send("ahsan ka status batao") is None
+    assert whatsapp.parse_loose_send("ahsan ko bhej do") is None
+
+
+def test_windows_people_store_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(whatsapp, "_windows_contacts",
+                        lambda: [{"name": "WinGuy", "phone": "923111111111"}])
+    found = whatsapp.find_contacts("winguy")
+    assert found and found[0]["phone"] == "923111111111"
+    # send flow bhi windows contact se chalta hai
+    r = whatsapp.handle("whatsapp par winguy ko hello bhejo", "en-US")
+    assert "winguy" in r.lower()
+    assert whatsapp._STATE["mode"] == "wa_approve"
+
+
+# ------------------------------------------- WhatsApp Web contact import
+def test_scan_waweb_and_import(tmp_path, monkeypatch):
+    # synthetic leveldb file — asli format: '"' + lenbyte + text
+    d = (tmp_path / "Default" / "IndexedDB"
+         / "https_web.whatsapp.com_0.indexeddb.leveldb")
+    d.mkdir(parents=True)
+    rec = (b"junkjunk" + b"923001112223@s.whatsapp.net" + b"padpadpadpad"
+           + b"\"\x08pushname" + b"\"\x08Ali Khan")
+    (d / "000001.ldb").write_bytes(rec)
+    # naam ke bina jid = skip (galat naam se bachne ke liye)
+    (d / "000002.ldb").write_bytes(
+        b"xx923009998887@s.whatsapp.net" + b"padpad")
+    # utf16 value wala record (saved contact name jaisa)
+    rec3 = (b"yy923007776665@s.whatsapp.net" + b"padpad"
+            + b"\"\x04name" + b"\x00\x63\x22"
+            + "Sara Khan".encode("utf-16-le"))
+    (d / "000003.ldb").write_bytes(rec3)
+    monkeypatch.setattr(whatsapp, "_WAWEB_ROOT", tmp_path)
+
+    found = whatsapp.scan_waweb_contacts()
+    assert found == {"923001112223": "Ali Khan",
+                     "923007776665": "Sara Khan"}
+
+    # import: naya contact add, existing (user-saved) skip
+    _write_contacts(tmp_path, [{"name": "Owner", "phone": "+923181026110"}])
+    stats = whatsapp.import_waweb_contacts()
+    assert stats["scanned"] == 2 and stats["added"] == 2
+    rows = whatsapp.load_contacts()
+    assert any(c["phone"] == "923001112223" and c["name"] == "Ali Khan"
+               for c in rows)
+    assert any(c["phone"] == "923181026110" for c in rows)
+
+    # dobara import = idempotent (added 0, file dobara save nahi)
+    assert whatsapp.import_waweb_contacts()["added"] == 0
+
+
+def test_loose_parse_prefix_variants():
+    assert whatsapp.parse_loose_send(
+        "whatsapp par owner ko message karo hello world") == (
+        "owner", "hello world")
+    assert whatsapp.parse_loose_send(
+        "owner ko whatsapp message karo hello") == ("owner", "hello")
+    assert whatsapp.parse_loose_send(
+        "owner ko message ker do hello") == ("owner", "hello")
+
+
+def test_local_command_long_dictation_still_routes(tmp_path, monkeypatch):
+    # >90 char dictation bhi WhatsApp flow me jaati hai (length guard
+    # ab wa_flow ke BAAD) — local_command ke through poora proof.
+    import voice
+    _write_contacts(tmp_path, [{"name": "Owner", "phone": "+923181026110"}])
+    long_msg = ("kal subah5 baje meeting hai aur uske baad report bhi "
+                "bhejna hai yaad rakhna")
+    cmd = f"owner ko message karo {long_msg}"
+    assert len(cmd) > 90, "test ka point: lambi dictation"
+    r = voice.local_command(cmd, "en-US")
+    assert r is not None and "owner" in r.lower()
+    assert whatsapp._STATE["mode"] == "wa_approve"

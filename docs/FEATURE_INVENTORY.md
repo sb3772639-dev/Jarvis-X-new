@@ -103,9 +103,11 @@ Honesty notes:
 | YouTube open/search/select/play (STEP 1, live PASS 2026-12-19) | — | — | — | — | local | yt-dlp | — | 1+live | PASS | — |
 | Playback control: pause/resume/next/prev/volume/mute/stop (media keys) | — | — | — | — | local | VK_MEDIA_* | — | 12 | PASS (unit) | live key test = report below |
 | Playback **verification** (winrt media session → window+pycaw → honest fail) | — | — | — | — | — | winrt/pycaw | — | 12 | PARTIAL | winrt session may not see browser; fallback honest-labeled |
-| WhatsApp flow: contact lookup (0=ask add, 2+=ask which) | — | — | contacts.json | — | local | — | — | 11 | PASS (unit) | user must add contacts |
+| WhatsApp flow: contact lookup (0=ask add, 2+=ask which) | — | — | contacts.json | — | local | — | — | 14 | PASS (unit+live) | sources: contacts.json + Windows People + **WhatsApp Web local import** (2026-12-21: 99 loaded); voice se save: "contact save karo <naam> <number>" |
+| WhatsApp Web **contact import** (apne laptop ka local read-only session scan, no auth bypass) | — | — | contacts.json | — | local | Chrome IndexedDB | — | 1 | PASS (live: 57 named) | names = pushname/saved-name only; jo naam na mile voice-se-save karo |
 | Draft + **speak-back readback** + approval (default DENY, TTL 3min) | — | — | state | — | local | — | — | 11 | PASS (unit) | voice-turn approval live = user |
-| Send via **official deep link only** (whatsapp:// → wa.me fallback), focus+Enter | — | — | — | — | local | WhatsApp desktop | — | 11 | PASS (unit) | live send BLOCKED (needs real contact + user approval) |
+| Send via **official deep link only** (whatsapp:// → wa.me fallback), focus+Enter | — | — | — | — | local | WhatsApp desktop | — | 14 | PASS (unit+live) | live send PASS 2026-12-21 (owner +923181026110, window+Enter verified) |
+| Name-based send: "<naam> ko message karo <text>" (bina whatsapp keyword) | — | — | — | — | local | — | — | 4 | PASS (unit) | gate = naam contacts me hona chahiye, warna save-phrase reply |
 | Status verify (window found + Enter sent → honest label; else FAIL+pending) | — | — | — | — | — | — | — | 11 | PASS (unit) | delivery ticks = WhatsApp UI only (honest) |
 | Duplicate-send block (15 min, sha256) | — | — | sent_log.json | — | — | — | — | 11 | PASS (unit) | — |
 | Failed-message recovery (pending_messages.json + "whatsapp retry") | — | — | pending | — | — | — | — | 11 | PASS (unit) | — |
