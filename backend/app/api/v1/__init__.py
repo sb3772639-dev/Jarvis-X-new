@@ -25,6 +25,7 @@ from app.api.v1 import (
     tasks,
     trading,
     video,
+    voice,
     ws,
 )
 
@@ -53,3 +54,4 @@ api_router.include_router(jobs.router)
 api_router.include_router(trading.router)
 api_router.include_router(dropship.router)
 api_router.include_router(notifications.router)
+api_router.include_router(voice.router)

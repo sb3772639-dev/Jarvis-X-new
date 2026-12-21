@@ -18,6 +18,35 @@ export type CoreState =
   | "error"
   | "offline";
 
+/** 24 outer-ring tick marks: [[x1,y1],[x2,y2]] — precomputed literals
+ *  (Math.cos/sin server/client engine me last-digit alag dete hain). */
+const TICKS: Array<[[number, number], [number, number]]> = [
+  [[182, 100], [190, 100]],
+  [[184.0355, 122.5173], [186.9333, 123.2937]],
+  [[175.3442, 143.5], [177.9423, 145]],
+  [[161.5183, 161.5183], [163.6396, 163.6396]],
+  [[143.5, 175.3442], [145, 177.9423]],
+  [[122.5173, 184.0355], [123.2937, 186.9333]],
+  [[100, 182], [100, 190]],
+  [[77.4827, 184.0355], [76.7063, 186.9333]],
+  [[56.5, 175.3442], [55, 177.9423]],
+  [[38.4817, 161.5183], [36.3604, 163.6396]],
+  [[24.6558, 143.5], [22.0577, 145]],
+  [[15.9645, 122.5173], [13.0667, 123.2937]],
+  [[18, 100], [10, 100]],
+  [[15.9645, 77.4827], [13.0667, 76.7063]],
+  [[24.6558, 56.5], [22.0577, 55]],
+  [[38.4817, 38.4817], [36.3604, 36.3604]],
+  [[56.5, 24.6558], [55, 22.0577]],
+  [[77.4827, 15.9645], [76.7063, 13.0667]],
+  [[100, 18], [100, 10]],
+  [[122.5173, 15.9645], [123.2937, 13.0667]],
+  [[143.5, 24.6558], [145, 22.0577]],
+  [[161.5183, 38.4817], [163.6396, 36.3604]],
+  [[175.3442, 56.5], [177.9423, 55]],
+  [[184.0355, 77.4827], [186.9333, 76.7063]],
+];
+
 const STATE_META: Record<
   CoreState,
   { label: string; hue: string; speed: number; dim: boolean }
@@ -97,23 +126,22 @@ export default function JarvisCore({
             strokeDasharray="46 14 8 14"
             opacity={meta.dim ? 0.3 : 0.85}
           />
-          {/* tick marks */}
-          {Array.from({ length: 24 }, (_, i) => {
-            const a = (i * 15 * Math.PI) / 180;
-            const inner = i % 6 === 0 ? 82 : 87;
-            return (
-              <line
-                key={i}
-                x1={100 + Math.cos(a) * inner}
-                y1={100 + Math.sin(a) * inner}
-                x2={100 + Math.cos(a) * 90}
-                y2={100 + Math.sin(a) * 90}
-                stroke={meta.hue}
-                strokeWidth={i % 6 === 0 ? 1.6 : 0.7}
-                opacity={meta.dim ? 0.25 : 0.55}
-              />
-            );
-          })}
+          {/* tick marks — LITERAL coordinates (server Node aur browser
+              Chrome Math.sin/cos ke last-digit alag dete hain → runtime
+              computation hydration mismatch karta tha; literals dono
+              taraf same). */}
+          {TICKS.map(([[x1, y1], [x2, y2]], i) => (
+            <line
+              key={i}
+              x1={x1}
+              y1={y1}
+              x2={x2}
+              y2={y2}
+              stroke={meta.hue}
+              strokeWidth={i % 6 === 0 ? 1.6 : 0.7}
+              opacity={meta.dim ? 0.25 : 0.55}
+            />
+          ))}
         </g>
 
         {/* Middle ring — reverse, dashed */}
