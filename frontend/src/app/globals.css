@@ -246,6 +246,94 @@ body {
   }
 }
 
+/* ---------- JARVIS holographic core (spec §24) ----------
+   Sirf transform/opacity animate hote hain (GPU-friendly, 8GB laptop). */
+.jx-core-halo {
+  position: absolute;
+  inset: -18%;
+  border-radius: 999px;
+  pointer-events: none;
+}
+.jx-core-spin {
+  transform-origin: 50% 50%;
+  animation: jx-rotate 16s linear infinite;
+}
+.jx-core-spin-rev {
+  transform-origin: 50% 50%;
+  animation: jx-rotate-rev 11s linear infinite;
+}
+@keyframes jx-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes jx-rotate-rev {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+.jx-core-breathe {
+  transform-origin: 50% 50%;
+  animation: jx-breathe 3.2s ease-in-out infinite;
+}
+@keyframes jx-breathe {
+  0%,
+  100% {
+    transform: scale(0.94);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.05);
+    opacity: 1;
+  }
+}
+.jx-core-flow {
+  animation: jx-flow 2.4s linear infinite;
+}
+@keyframes jx-flow {
+  to {
+    stroke-dashoffset: -32;
+  }
+}
+.jx-core-scan {
+  animation: jx-scan 1.6s ease-in-out infinite;
+}
+@keyframes jx-scan {
+  0% {
+    transform: translateY(-56px);
+    opacity: 0;
+  }
+  20%,
+  80% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateY(56px);
+    opacity: 0;
+  }
+}
+.jx-core-particle {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(0.4px);
+  animation: jx-float 5s ease-in-out infinite;
+}
+@keyframes jx-float {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-14px) scale(1.35);
+  }
+}
+.jx-core-label {
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.32em;
+  font-family: var(--font-mono);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

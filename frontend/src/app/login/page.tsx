@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { ErrorNote, Input, Button } from "@/components/ui";
+import JarvisCore from "@/components/JarvisCore";
 import { useAuth } from "@/lib/auth";
 
 function LoginForm() {
@@ -59,8 +60,11 @@ function LoginForm() {
   return (
     <div className="flex min-h-screen items-center justify-center px-4">
       <div className="w-full max-w-md">
+        {/* Holographic core — pehli nazar me JARVIS (§24) */}
+        <div className="mb-2 flex justify-center">
+          <JarvisCore state="idle" size={150} />
+        </div>
         <Link href="/" className="mb-6 flex items-center justify-center gap-2.5">
-          <img src="/jarvis.svg" alt="Jarvis X" className="h-12 w-12" />
           <span className="text-lg font-extrabold tracking-wide text-white">
             JARVIS X <span className="text-jx-muted">Enterprise</span>
           </span>

@@ -1,12 +1,16 @@
 "use client";
 
-/** Command Center — live company overview powered by real backend data. */
+/** Command Center — live company overview powered by real backend data.
+ *  Hero = holographic JarvisCore (spec §24) — state REAL system se:
+ *  health / e-stop / approvals / WS events. Koi fake gauge nahi. */
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Badge, Card, EmptyState, SectionTitle, Spinner, StatCard } from "@/components/ui";
+import JarvisCore, { type CoreState } from "@/components/JarvisCore";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { fmtDateTime, fmtMoney } from "@/lib/format";
+import { useLiveStatus } from "@/lib/useLiveStatus";
 
 type Overview = {
   tasks: { total: number; by_status: Record<string, number> };
@@ -26,6 +30,20 @@ export default function CommandCenter() {
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
   const [health, setHealth] = useState<{ status: string; ai: { provider: string; ollama: boolean } } | null>(null);
+  const [activityFlash, setActivityFlash] = useState(false);
+
+  // Real live events (WS) — naya event aaya = core "EXECUTING" (5s flash)
+  useLiveStatus(
+    useMemo(
+      () => (e: { type: string }) => {
+        if (e.type === "notification" || e.type === "task_update") {
+          setActivityFlash(true);
+          window.setTimeout(() => setActivityFlash(false), 5000);
+        }
+      },
+      [],
+    ),
+  );
 
   useEffect(() => {
     let alive = true;
@@ -53,6 +71,19 @@ export default function CommandCenter() {
 
   if (error) return <EmptyState title="Could not load overview" hint={error} />;
   if (!data) return <Spinner label="Loading command center" />;
+
+  // Core state — sirf asli system state se (koi guessed state nahi)
+  const coreState: CoreState = !health
+    ? "offline"
+    : health.status !== "ok"
+      ? "error"
+      : data.emergency_stop
+        ? "error"
+        : data.approvals.pending > 0
+          ? "approval"
+          : activityFlash
+            ? "executing"
+            : "idle";
 
   const taskTotal = data.tasks.total;
   const doneCount = data.tasks.by_status?.done ?? 0;
@@ -90,10 +121,10 @@ export default function CommandCenter() {
         </div>
       )}
 
-      {/* Jarvis briefing — subah/afternoon/shaam ka one-line summary */}
+      {/* Holographic core hero — state asli system se (§24) */}
       <Card className="mb-5 overflow-hidden border border-zinc-400/30 bg-gradient-to-r from-zinc-500/10 via-transparent to-zinc-500/10">
-        <div className="flex flex-wrap items-center gap-4">
-          <img src="/jarvis.svg" alt="Jarvis" className="h-16 w-16 shrink-0" />
+        <div className="flex flex-wrap items-center gap-6">
+          <JarvisCore state={coreState} size={172} />
           <div className="min-w-0 flex-1">
             <div className="text-[11px] font-bold uppercase tracking-[0.2em] text-zinc-300">
               🤖 Jarvis Briefing
@@ -107,6 +138,27 @@ export default function CommandCenter() {
                 ? " Sab kuch under control hai — koi naya kaam bataiye."
                 : " Bolen, main kis se shuru karoon?"}
             </p>
+            {/* Live system chips — real endpoint data */}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <span
+                className={`jx-badge border ${health?.status === "ok" ? "border-zinc-500/60 text-zinc-300" : "border-red-400/60 text-red-300"}`}
+              >
+                <span className={`jx-dot ${health?.status === "ok" ? "jx-dot-live" : ""}`} />
+                {health?.status === "ok" ? "Systems operational" : "Systems degraded"}
+              </span>
+              <span className="jx-badge border border-zinc-500/60 text-zinc-300">
+                AI: {health?.ai.provider}
+                {health?.ai.ollama ? " + Ollama" : ""}
+              </span>
+              <span className="jx-badge border border-zinc-500/60 text-zinc-300">
+                Approvals: {data.approvals.pending}
+              </span>
+              {data.emergency_stop && (
+                <span className="jx-badge border border-red-400/70 text-red-300">
+                  🛑 E-STOP ACTIVE
+                </span>
+              )}
+            </div>
           </div>
           <Link href="/dashboard/chat" className="jx-btn jx-btn-primary shrink-0">
             🎙️ Bolo Jarvis
