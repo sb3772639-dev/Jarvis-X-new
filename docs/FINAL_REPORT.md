@@ -25,7 +25,7 @@ Work proceeded in explicit phases (plan of record: `docs/MASTER_PLAN.md` §2):
 | **D** | Self-recovery (spec §15): resume watcher, listener transient retry, process watchdog | DONE — commit `96db3b5`, tests 15/15 |
 | **E** | Task graphs / orchestration depth (spec §10/§11): parallel levels, per-node timeout/retry, honest skip/cancel/e-stop, dashboard panel | DONE — commit `770aadb`, tests 29 collected |
 | **F** | Documentation completion (spec §29) | DONE — all 8 named docs delivered (`TESTING`, `FINAL_REPORT`, `VOICE_SYSTEM`, `AGENT_SYSTEM`, `INTEGRATIONS`, `SECURITY`, `SETUP_GUIDE`, `TROUBLESHOOTING`) |
-| **G** | Frontend tests (vitest), lint cleanup (53), load baseline | IN PROGRESS — vitest installed, **25 unit tests PASS** (2026-12-23); lint cleanup + load baseline still pending |
+| **G** | Frontend tests (vitest), lint cleanup (53), load baseline | IN PROGRESS — vitest **25 unit tests PASS** + lint **0/0** (2026-12-23); load baseline still pending |
 
 ### 1.2 Git checkpoint discipline
 
@@ -50,7 +50,7 @@ screenshot with 0 console errors). Claims that cannot be proven stay
 |---|---|---|
 | Backend test suite | **PASS** | **461 passed** (2026-12-22, `pytest -q`, ~16 min — last recorded full-suite run); 36 test files, 450 test functions + 12-case parametrize = 461 (grep-verified) |
 | Frontend build | **PASS** | `npm run build` → **EXIT 0** (last recorded run) |
-| Frontend lint | **PARTIAL** | `npx.cmd eslint` → **53 pre-existing problems (38 errors, 15 warnings)** — verified live 2026-12-22; cleanup queued as Phase G |
+| Frontend lint | **PASS** | `npx.cmd eslint` → **0 errors, 0 warnings** — burned down from 53 pre-existing problems (verified live 2026-12-23, Phase G) |
 | Frontend unit tests | **PASS** | vitest 5.1.2 + Testing Library installed; **25 tests in 2 files PASS** (`npm.cmd test`, 2026-12-23) — baseline, coverage still partial |
 | Load baseline | **NOT IMPLEMENTED** | `docs/KNOWN_GAPS.md` #13; Phase G pending |
 | Documentation | **PASS** (after this phase) | 18 docs in `docs/` (spec §29 asked for 10) — see list below. Note: `docs/MASTER_PLAN.md` §29 still records PARTIAL for the named-docs set; 6 names remain open (§7) |
@@ -98,7 +98,7 @@ a status change. Totals: **11 PASS, 20 PARTIAL, 0 FAIL.**
 | 14 | Memory & personal context | **PASS** | Memory page (inspect/correct/delete, per-user), chat persistence, no secrets in memory |
 | 15 | Health + self-recovery | **PARTIAL** | Health page (15s probes, hardware), mic self-heal, AI provider chain fallback, resume detector (wall-clock gap → DB pool + Redis reset), listener WinError-64 retry, process watchdog (backend+listener, cooldown, boot script §8) — `test_self_recovery.py` **15/15**. **Gap:** task-recovery-on-restart |
 | 27 | Error handling & recovery | **PARTIAL** | Structured errors + honest messages everywhere. **Gaps:** partial-execution reporting granularity, queue recovery |
-| 28 | Testing & E2E | **PARTIAL** | 407 backend tests at audit¹ + build PASS + live voice/WhatsApp runs. **Gaps:** frontend unit tests (0 — vitest not installed), load tests, E2E UI tests |
+| 28 | Testing & E2E | **PARTIAL** | 407 backend tests at audit¹ + build PASS + live voice/WhatsApp runs. **Gaps:** frontend unit tests (0 — vitest not installed)⁴, load tests, E2E UI tests |
 
 ### 3.3 Voice, desktop & local automation (§6, §7, §8)
 
@@ -149,6 +149,10 @@ UI with 10/10 tests. Row status kept as recorded in `MASTER_PLAN.md`.
 first, then `VOICE_SYSTEM.md`, `AGENT_SYSTEM.md`, `INTEGRATIONS.md`,
 `SECURITY.md`, `SETUP_GUIDE.md`, `TROUBLESHOOTING.md` (written in parallel;
 verified present with line counts on 2026-12-23).
+
+⁴ Updated 2026-12-23 (Phase G): vitest 5.1.2 installed — **25 tests in 2
+files PASS**; frontend lint burned down 53 → **0/0**. Load tests + E2E UI
+tests remain NOT IMPLEMENTED.
 
 ---
 
@@ -201,9 +205,9 @@ requires a migration head instead of `create_all`.
    `def test_` functions across 36 files; only one parametrize (12 cases)
    in `test_taskgraph.py` → 450 + 11 = **461** exactly.
 2. **Frontend build:** `npm run build` → EXIT 0 (last recorded run).
-3. **Frontend lint (re-verified live 2026-12-22):** `npx.cmd eslint` →
-   **53 problems (38 errors, 15 warnings)**, exit code 1 — matches the
-   recorded pre-existing debt.
+3. **Frontend lint (re-verified live 2026-12-23):** `npx.cmd eslint` →
+   **0 errors, 0 warnings** — the 53-problem pre-existing debt (38 errors,
+   15 warnings) was burned down during Phase G on 2026-12-23.
 4. **Hydration fix:** commit `b349910` — *"fix JarvisCore hydration
    (literal tick coords — Node/Chrome `Math.sin` last-digit drift)"*, also
    recorded in `MASTER_PLAN.md` Phase B. **Honesty note:** the *method*
@@ -245,8 +249,9 @@ requires a migration head instead of `create_all`.
   Library installed and `npm.cmd test` → **25 passed** in 2 files
   (format helpers + DataTable with mocked API), 2026-12-23. Coverage is a
   baseline, not complete (2 files out of 40+ modules).
-- **Lint cleanup:** PARTIAL — 53 pre-existing problems (38 errors,
-  15 warnings) to burn down without breaking `next build`.
+- **Lint cleanup:** **DONE** — 53 pre-existing problems (38 errors,
+  15 warnings) burned down to **0/0** (2026-12-23) with `npm run build`
+  EXIT 0 + 25/25 tests still green.
 - **Load baseline:** NOT IMPLEMENTED — Locust/k6 basic baseline
   (`KNOWN_GAPS` #13); until then "how many users" has no measured answer
   and none will be invented.
@@ -296,11 +301,14 @@ recovery, mobile/desktop GUI clients, desktop agent live pairing loop.
 
 **Re-verified live during this documentation pass (2026-12-22):**
 per-file test-function grep counts (450) and the single parametrize (→461);
-`frontend/package.json` (no vitest/jest); `npx.cmd eslint` (53 problems);
 backend/frontend/Ollama HTTP 200; voice listener process + fresh
 `voice.log`; resume-watcher log lines; both live task-graph DB rows; key
 **names** present in `backend/.env`; `docs/KNOWN_GAPS.md` §35 item 7;
 `.github/workflows/ci.yml` exists.
+
+**Re-verified on 2026-12-23 (Phase G):** `npx.cmd eslint` → 0 errors,
+0 warnings; `npm.cmd test` → 25 passed; `frontend/package.json` now ships
+vitest 5.1.2 + Testing Library.
 
 **Cited as last recorded results (not re-run here):** the 461-passed full
 suite (~16 min) and the `npm run build` EXIT 0 — both dated 2026-12-22.

@@ -335,12 +335,12 @@ Verified by `backend/tests/test_health.py`, the boot script
   npx.cmd eslint src\components\JarvisCore.tsx
   npm.cmd run lint          # whole project
   ```
-- **53 pre-existing problems** is the reported baseline — ⚠️ **UNVERIFIED in this
-  checkout**: `frontend/node_modules` is absent, so eslint could not be run here.
-  Treat those as pre-existing: fix your own file first, don't mass-reformat.
-- **Phase G is pending** — `docs/MASTER_PLAN.md:108-109` (§28): Vitest component
-  tests and a Locust/k6 load baseline are **NOT IMPLEMENTED** yet; frontend unit
-  test count is 0 (`MASTER_PLAN.md:55`).
+- **Lint baseline (updated 2026-12-23):** the old 53-problem debt was
+  burned down to **0 errors / 0 warnings** in Phase G. If you introduce new
+  problems, fix your own file first — don't mass-reformat.
+- **Phase G status (2026-12-23):** vitest component tests are **DONE**
+  (`npm.cmd test` → 25 passed); the Locust/k6 load baseline is still
+  **NOT IMPLEMENTED** (`MASTER_PLAN.md` §G).
 - The claim that `next lint --file` was removed in Next 16 is **UNVERIFIED here**
   (needs `node_modules/next/dist/docs/`). Follow `frontend/AGENTS.md`: read
   `frontend/node_modules/next/dist/docs/` before any frontend change.

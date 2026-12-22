@@ -16,7 +16,7 @@
 | Backend full suite | `cd backend` → `.venv/Scripts/python.exe -m pytest -q` | PASS — 461 passed (2026-12-22, ~16 min, last recorded run) |
 | Single backend suite | `.venv/Scripts/python.exe -m pytest -q tests/test_taskgraph.py` | PASS |
 | Frontend build | `cd frontend` → `npm run build` | PASS — EXIT 0 (last recorded run) |
-| Frontend lint | `cd frontend` → `npx.cmd eslint` | PARTIAL — 53 pre-existing problems (38 errors, 15 warnings, verified 2026-12-22) |
+| Frontend lint | `cd frontend` → `npx.cmd eslint` | PASS — 0 errors, 0 warnings (53-problem debt burned down 2026-12-23, Phase G) |
 | Frontend unit tests | `cd frontend` → `npm.cmd test` | PASS — 25 passed in 2 files (vitest 5.1.2 + Testing Library, 2026-12-23) |
 | Load tests | — | NOT IMPLEMENTED (Phase G baseline planned) |
 | E2E browser automation | — | NOT IMPLEMENTED |
@@ -226,7 +226,7 @@ Verified 2026-12-23 by running `npm.cmd test` in `frontend/`:
 |---|---|---|---|
 | Type/build gate | `npm run build` | EXIT 0 (last recorded run) | PASS |
 | Unit tests | `npm.cmd test` | 25 passed (2026-12-23) | PASS |
-| Lint | `npx.cmd eslint` | **53 problems (38 errors, 15 warnings)** — verified live 2026-12-22, exit code 1 | PARTIAL — all pre-existing, cleanup queued as Phase G |
+| Lint | `npx.cmd eslint` | **0 errors, 0 warnings** — verified live 2026-12-23 (was 53 problems; Phase G cleanup) | PASS |
 
 The lint number is the honest current state: the build gate passes, but the
 ESLint debt is tracked, not hidden.
@@ -311,7 +311,7 @@ backend `:8000` → 200, frontend `:3000` → 200, Ollama `:11434` → 200.
 | Gap | Status | Where it is tracked |
 |---|---|---|
 | Frontend unit/component tests (vitest) | **PASS** (baseline) | 25 tests / 2 files (2026-12-23); coverage still partial — only `format.ts` + `DataTable` |
-| Frontend lint debt (53 problems) | PARTIAL | Phase G cleanup |
+| Frontend lint debt (53 problems) | **PASS** (resolved) | Burned down to 0/0 on 2026-12-23 (Phase G) |
 | Load / performance testing (Locust/k6 baseline) | NOT IMPLEMENTED | `docs/KNOWN_GAPS.md` #13; Phase G |
 | E2E browser automation (Playwright-driven UI tests) | NOT IMPLEMENTED | `docs/MASTER_PLAN.md` §28 gap list |
 | Docker image builds | NOT IMPLEMENTED | `docs/KNOWN_GAPS.md` #7 — Docker not installed; `infra/Dockerfile.*` never executed |
@@ -335,7 +335,7 @@ backend `:8000` → 200, frontend `:3000` → 200, Ollama `:11434` → 200.
 | WhatsApp (desktop flow) | **PASS** | 35 tests; live flow proofs recorded in `docs/MASTER_PLAN.md` §0 |
 | WhatsApp Cloud API / email / payments live paths | **BLOCKED** | Keys absent (`docs/KEY_SETUP.md`) |
 | Frontend build | **PASS** | `npm run build` EXIT 0 (last recorded run) |
-| Frontend lint | **PARTIAL** | 53 problems (38 errors, 15 warnings), verified 2026-12-22 — pre-existing, Phase G |
+| Frontend lint | **PASS** | 0 errors, 0 warnings (was 53 problems — burned down 2026-12-23, Phase G) |
 | Frontend unit tests | **PASS** | 25 passed (vitest 5.1.2, 2 files: `format.test.ts` 18 + `DataTable.test.tsx` 7), `npm.cmd test`, 2026-12-23 |
 | Load baseline | **NOT IMPLEMENTED** | Phase G; `KNOWN_GAPS` #13 |
 | E2E UI automation | **NOT IMPLEMENTED** | `MASTER_PLAN` §28 gap list |

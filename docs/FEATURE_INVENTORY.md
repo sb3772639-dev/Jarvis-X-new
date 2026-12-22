@@ -138,7 +138,7 @@ Honesty notes:
 | `test_voice_controls.py` (updated for Phase 2) | 32 | PASS |
 | `test_voice_phase23.py` (new: endpoint/latency/dispatch/media) | 12 | PASS |
 | `test_whatsapp_flow.py` (new: approval/dedupe/recovery) | 11 | PASS |
-| Frontend tests | 0 | NOT IMPLEMENTED |
+| Frontend tests | 25 (vitest) | PASS — baseline (2026-12-23); coverage partial (2 files) |
 | Integrations/MCP tests | 0 | NOT IMPLEMENTED |
 | Full suite after Part 1 changes | see report | re-run before commit |
 

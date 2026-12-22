@@ -108,7 +108,8 @@ unavoidable decision.
 
 ### Phase G — Frontend tests + load baseline (§28) — IN PROGRESS
 - ✅ Vitest install + 25 component/unit tests (2026-12-23)
-- ⏳ Lint cleanup (53 pre-existing); Locust/k6 basic baseline.
+- ✅ Lint cleanup: 53 problems → 0 errors / 0 warnings (2026-12-23)
+- ⏳ Locust/k6 basic baseline.
 
 Har phase ke baad: tests → commit → push → agla phase. Inventory
 (Feature/KNOWN_GAPS) update hoti rahegi.
