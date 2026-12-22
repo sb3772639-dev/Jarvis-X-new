@@ -118,7 +118,9 @@ export function useDictation(opts: {
   // can never touch the current one.
   const runIdRef = useRef(0);
   const optsRef = useRef(opts);
-  optsRef.current = opts; // always call the latest callbacks
+  useEffect(() => {
+    optsRef.current = opts; // always call the latest callbacks
+  }, [opts]);
 
   const supported = useMemo(() => dictationSupported(), []);
 

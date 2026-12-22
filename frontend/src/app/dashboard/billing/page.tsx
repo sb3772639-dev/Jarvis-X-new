@@ -101,7 +101,7 @@ export default function BillingPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function checkout(planCode: string, provider: string) {
@@ -126,7 +126,7 @@ export default function BillingPage() {
               : ""),
         );
       } else if (res.status === "redirect" && res.url) {
-        window.location.href = res.url;
+        window.location.assign(res.url);
         return;
       } else {
         setNote(`Status: ${res.status}`);
@@ -396,7 +396,7 @@ function TicketsPanel() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function create(e: React.FormEvent) {
@@ -507,7 +507,7 @@ function LicensesPanel({ canManage }: { canManage: boolean }) {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function issue(e: React.FormEvent) {

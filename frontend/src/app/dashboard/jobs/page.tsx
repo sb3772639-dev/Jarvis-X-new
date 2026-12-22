@@ -94,7 +94,7 @@ export default function JobsPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function addJob() {

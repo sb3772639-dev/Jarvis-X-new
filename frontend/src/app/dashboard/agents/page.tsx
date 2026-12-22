@@ -8,7 +8,6 @@ import {
   Card,
   EmptyState,
   SectionTitle,
-  Spinner,
   StatCard,
 } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
@@ -84,7 +83,7 @@ export default function AgentsPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function startRun(e: React.FormEvent) {

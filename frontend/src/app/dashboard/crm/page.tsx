@@ -186,7 +186,7 @@ function CustomersTab({ canManage }: { canManage: boolean }) {
             try {
               await api("/crm/customers", { method: "POST", json: form });
               done();
-            } catch (ex) {
+            } catch {
               /* shown via reload error state */
             }
           }}

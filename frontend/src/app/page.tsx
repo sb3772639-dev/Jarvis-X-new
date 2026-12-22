@@ -1,4 +1,5 @@
 import Link from "next/link";
+import Image from "next/image";
 
 import { Year } from "@/components/Year";
 
@@ -57,7 +58,7 @@ export default function HomePage() {
       <header className="relative overflow-hidden">
         <nav className="mx-auto flex max-w-6xl items-center justify-between px-5 py-5">
           <div className="flex items-center gap-2.5">
-            <img src="/jarvis.svg" alt="" className="h-9 w-9" />
+            <Image src="/jarvis.svg" alt="" width={36} height={36} unoptimized className="h-9 w-9" />
             <span className="text-sm font-extrabold tracking-wide text-white">
               JARVIS X <span className="text-jx-muted">Enterprise</span>
             </span>
@@ -232,7 +233,7 @@ export default function HomePage() {
       <footer className="border-t border-jx-line px-5 py-8">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 text-xs text-jx-muted">
           <div className="flex items-center gap-2">
-            <img src="/jarvis.svg" alt="" className="h-7 w-7" />
+            <Image src="/jarvis.svg" alt="" width={28} height={28} unoptimized className="h-7 w-7" />
             JARVIS X Enterprise © <Year />
           </div>
           <div className="flex gap-5">

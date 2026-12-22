@@ -103,7 +103,7 @@ export default function OutreachPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function find(e: React.FormEvent) {

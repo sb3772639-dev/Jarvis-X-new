@@ -76,7 +76,7 @@ export default function MonitorsPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function addMonitor(e: React.FormEvent) {

@@ -89,7 +89,7 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function upload(e: React.FormEvent) {
@@ -284,7 +284,7 @@ function MeetingsTab({ canCreate }: { canCreate: boolean }) {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function create(e: React.FormEvent) {

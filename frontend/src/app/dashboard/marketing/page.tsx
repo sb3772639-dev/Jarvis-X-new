@@ -63,7 +63,7 @@ export default function MarketingPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   if (loading) return <Spinner label="Analytics load ho rahi hai" />;

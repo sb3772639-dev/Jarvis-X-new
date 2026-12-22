@@ -21,7 +21,9 @@ export function useLiveStatus(onEvent?: (e: LiveEvent) => void): {
   const [connected, setConnected] = useState(false);
   const [last, setLast] = useState<LiveEvent | null>(null);
   const cb = useRef(onEvent);
-  cb.current = onEvent;
+  useEffect(() => {
+    cb.current = onEvent;
+  }, [onEvent]);
 
   useEffect(() => {
     let socket: WebSocket | null = null;

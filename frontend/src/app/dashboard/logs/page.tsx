@@ -79,7 +79,7 @@ export default function LogsPage() {
   }, [action, actor, entity, offset]);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   const total = data?.total ?? 0;

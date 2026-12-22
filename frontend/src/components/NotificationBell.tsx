@@ -44,7 +44,7 @@ export default function NotificationBell() {
   }, []);
 
   useEffect(() => {
-    void refresh();
+    setTimeout(() => void refresh(), 0);
     const t = setInterval(() => void refresh(), 30_000);
     return () => clearInterval(t);
   }, [refresh]);

@@ -127,9 +127,9 @@ export default function SocialPage() {
   }, []);
 
   useEffect(() => {
-    void load();
-    void loadPlatforms();
-    void loadSummary();
+    setTimeout(() => void load(), 0);
+    setTimeout(() => void loadPlatforms(), 0);
+    setTimeout(() => void loadSummary(), 0);
   }, [load, loadPlatforms, loadSummary]);
 
   function togglePlatform(p: string) {

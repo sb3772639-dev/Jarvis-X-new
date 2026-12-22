@@ -38,7 +38,7 @@ type AuditItem = {
 };
 
 export default function SecurityPage() {
-  const { me, can } = useAuth();
+  const { me } = useAuth();
   const [posture, setPosture] = useState<Posture | null>(null);
   const [logs, setLogs] = useState<AuditItem[]>([]);
   const [actions, setActions] = useState<string[]>([]);
@@ -71,7 +71,7 @@ export default function SecurityPage() {
   }, [action, search]);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function startMfa() {

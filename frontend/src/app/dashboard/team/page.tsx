@@ -79,7 +79,7 @@ export default function TeamPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function sendInvite(e: React.FormEvent) {

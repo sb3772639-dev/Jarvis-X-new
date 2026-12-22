@@ -73,7 +73,7 @@ export default function ComputerPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function activateStop() {

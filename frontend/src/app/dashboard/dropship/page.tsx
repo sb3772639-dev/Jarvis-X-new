@@ -219,10 +219,10 @@ export default function DropshipPage() {
     } finally {
       setLoading(false);
     }
-  }, [canView]);
+  }, [canView, can]);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canView]);
 

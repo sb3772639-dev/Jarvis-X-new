@@ -243,7 +243,7 @@ export default function TradingPage() {
   }, [canView, orderAcct]);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canView]);
 

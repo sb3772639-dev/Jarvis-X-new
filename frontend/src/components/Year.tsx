@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 export function Year() {
   const [year, setYear] = useState("2026");
   useEffect(() => {
-    setYear(String(new Date().getFullYear()));
+    setTimeout(() => setYear(String(new Date().getFullYear())), 0);
   }, []);
   return <>{year}</>;
 }

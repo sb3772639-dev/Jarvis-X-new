@@ -85,7 +85,7 @@ export default function IntegrationsPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function connect(provider: string) {

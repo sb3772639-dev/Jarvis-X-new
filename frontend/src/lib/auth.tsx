@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { api, tokens } from "./api";
+import { useRouter } from "next/navigation";
 
 export type Me = {
   user: {
@@ -47,6 +48,7 @@ const Ctx = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
+  const router = useRouter();
   const [loading, setLoading] = useState(true);
 
   const refreshMe = useCallback(async () => {
@@ -66,7 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    void refreshMe();
+    setTimeout(() => void refreshMe(), 0);
   }, [refreshMe]);
 
   const login = useCallback(async (email: string, password: string) => {
@@ -105,8 +107,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     tokens.clear();
     setMe(null);
-    if (typeof window !== "undefined") window.location.href = "/login";
-  }, []);
+    router.push("/login");
+  }, [router]);
 
   const can = useCallback(
     (permission: string) => Boolean(me?.permissions.includes(permission)),

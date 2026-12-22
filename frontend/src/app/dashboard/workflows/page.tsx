@@ -69,7 +69,7 @@ export default function WorkflowsPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function create(e: React.FormEvent) {
@@ -134,7 +134,7 @@ export default function WorkflowsPage() {
       ["schedule", "event"].includes(form.trigger_type) && form.activate;
 
     try {
-      const res = await api<{ id: string; is_active: boolean }>("/work/workflows", {
+      await api<{ id: string; is_active: boolean }>("/work/workflows", {
         method: "POST",
         json: {
           name,

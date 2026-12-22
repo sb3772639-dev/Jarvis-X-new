@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { api, tokens } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { ErrorNote, Input, Button, SuccessNote } from "@/components/ui";
+import { ErrorNote, Input, Button } from "@/components/ui";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -62,7 +63,7 @@ export default function RegisterPage() {
     <div className="flex min-h-screen items-center justify-center px-4 py-10">
       <div className="w-full max-w-lg">
         <Link href="/" className="mb-6 flex items-center justify-center gap-2.5">
-          <img src="/jarvis.svg" alt="Jarvis X" className="h-12 w-12" />
+          <Image src="/jarvis.svg" alt="Jarvis X" width={48} height={48} unoptimized className="h-12 w-12" />
           <span className="text-lg font-extrabold tracking-wide text-white">
             JARVIS X <span className="text-jx-muted">Enterprise</span>
           </span>

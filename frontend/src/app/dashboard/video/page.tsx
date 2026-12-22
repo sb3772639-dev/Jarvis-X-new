@@ -7,7 +7,6 @@ import {
   Button,
   Card,
   EmptyState,
-  Input,
   SectionTitle,
   Select,
   Spinner,
@@ -88,17 +87,19 @@ export default function VideoPage() {
   }, []);
 
   useEffect(() => {
-    void load();
-    void loadYt();
+    setTimeout(() => void load(), 0);
+    setTimeout(() => void loadYt(), 0);
     // surface the OAuth callback result (backend redirects here)
-    const p = new URLSearchParams(window.location.search);
-    if (p.get("yt") === "connected") {
-      setNotice("YouTube connect ho gaya — ab video upload kar sakte hain.");
-      window.history.replaceState({}, "", window.location.pathname);
-    } else if (p.get("yt") === "error") {
-      setError(`YouTube connect fail: ${p.get("reason") ?? "unknown error"}`);
-      window.history.replaceState({}, "", window.location.pathname);
-    }
+    setTimeout(() => {
+      const p = new URLSearchParams(window.location.search);
+      if (p.get("yt") === "connected") {
+        setNotice("YouTube connect ho gaya — ab video upload kar sakte hain.");
+        window.history.replaceState({}, "", window.location.pathname);
+      } else if (p.get("yt") === "error") {
+        setError(`YouTube connect fail: ${p.get("reason") ?? "unknown error"}`);
+        window.history.replaceState({}, "", window.location.pathname);
+      }
+    }, 0);
   }, [load, loadYt]);
 
   // poll while any job is still running
@@ -387,7 +388,6 @@ export default function VideoPage() {
 
               {preview?.id === j.id && (
                 <div className="mt-3">
-                  {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
                   <video controls className="w-full rounded-lg" src={preview.url} />
                   <button
                     type="button"

@@ -2,7 +2,8 @@
 
 /** Dashboard shell — responsive sidebar + topbar. */
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import Image from "next/image";
+import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { useAuth } from "@/lib/auth";
 import NotificationBell from "@/components/NotificationBell";
@@ -55,12 +56,11 @@ const NAV: NavItem[] = [
 export default function Shell({ children }: { children: ReactNode }) {
   const { me, logout, can } = useAuth();
   const pathname = usePathname();
-  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [menu, setMenu] = useState(false);
 
   useEffect(() => {
-    setOpen(false);
+    setTimeout(() => setOpen(false), 0);
   }, [pathname]);
 
   if (!me) return null;
@@ -71,7 +71,7 @@ export default function Shell({ children }: { children: ReactNode }) {
   const sidebar = (
     <nav aria-label="Main navigation" className="flex h-full flex-col">
       <div className="flex items-center gap-2.5 px-5 py-5">
-        <img src="/jarvis.svg" alt="Jarvis X" className="h-9 w-9" />
+        <Image src="/jarvis.svg" alt="Jarvis X" width={36} height={36} unoptimized className="h-9 w-9" />
         <div className="leading-tight">
           <div className="text-sm font-extrabold tracking-wide text-white">
             JARVIS X

@@ -92,7 +92,7 @@ export function DataTable<T extends { id: string }>({
   }, [endpoint]);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load, refreshKey]);
 
   const filtered = rows.filter((r) => {

@@ -106,7 +106,7 @@ export default function VoicePage() {
   }, []);
 
   useEffect(() => {
-    void loadStatus();
+    setTimeout(() => void loadStatus(), 0);
     const t = setInterval(() => void loadStatus(), 4000);
     return () => clearInterval(t);
   }, [loadStatus]);
@@ -196,7 +196,7 @@ export default function VoicePage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   if (loading) return <Spinner label="Voice history load ho raha hai" />;

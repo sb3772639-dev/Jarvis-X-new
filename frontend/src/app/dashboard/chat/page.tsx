@@ -4,7 +4,7 @@
  * guard feedback, memory. Deltas live render hote hain; agar stream toot
  * jaye to backend khud non-streamed reply bhejta hai (done.note me flag). */
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, EmptyState, SectionTitle, Textarea } from "@/components/ui";
+import { Badge, Button, SectionTitle, Textarea } from "@/components/ui";
 import { API_BASE, tokens } from "@/lib/api";
 import {
   SPEECH_LANGS,

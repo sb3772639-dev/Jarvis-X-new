@@ -54,7 +54,7 @@ export default function MemoryPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function save() {

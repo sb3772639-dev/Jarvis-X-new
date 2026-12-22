@@ -93,7 +93,7 @@ export default function BrowserPage() {
   }, [canDecide]);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function runOp(kind: OpKind) {

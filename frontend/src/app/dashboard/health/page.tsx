@@ -72,7 +72,7 @@ export default function HealthPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
     const t = setInterval(() => void load(), 15_000);
     return () => clearInterval(t);
   }, [load]);
@@ -249,7 +249,7 @@ export default function HealthPage() {
       </div>
 
       <p className="text-xs text-jx-muted">
-        Ye sab asli backend probes hain — koi hardcoded "green" nahi. Agar
+        Ye sab asli backend probes hain — koi hardcoded &quot;green&quot; nahi. Agar
         kuch down hai to yahan red dikhega.
       </p>
     </div>

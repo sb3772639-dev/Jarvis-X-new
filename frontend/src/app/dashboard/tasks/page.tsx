@@ -140,7 +140,7 @@ export default function TasksPage() {
   }, [statusFilter]);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function createTask(e: React.FormEvent) {

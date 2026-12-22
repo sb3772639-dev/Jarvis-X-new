@@ -51,7 +51,7 @@ export default function ApprovalsPage() {
   }, [filter]);
 
   useEffect(() => {
-    void load();
+    setTimeout(() => void load(), 0);
   }, [load]);
 
   async function decide(id: string, decision: "approved" | "rejected") {
