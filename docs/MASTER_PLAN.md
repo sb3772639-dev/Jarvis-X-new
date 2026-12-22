@@ -52,8 +52,8 @@
 | 25 | 24/7 background assistant | **PARTIAL** | Startup scripts, tray, scheduler, health checks. Honest: laptop off = off (documented) |
 | 26 | Security/permissions/privacy | **PASS** | JWT+MFA, RBAC, audit, injection guard, rate limit, encrypted creds, approval expiry, e-stop |
 | 27 | Error handling & recovery | **PARTIAL** | Structured errors + honest messages everywhere. **Gaps:** partial-execution reporting granularity, queue recovery |
-| 28 | Testing & E2E | **PARTIAL** | 407 backend tests + build PASS + live voice/WhatsApp runs. **Gaps:** frontend unit tests (0 — vitest not installed), load tests, E2E UI tests |
-| 29 | Final documentation (10 docs) | **PARTIAL** | Exists: FEATURE_INVENTORY, ARCHITECTURE, KEY_SETUP, USER_GUIDE, KNOWN_GAPS, + dept docs. **Missing:** FINAL_REPORT, VOICE_SYSTEM, AGENT_SYSTEM, INTEGRATIONS, SECURITY, SETUP_GUIDE, TROUBLESHOOTING, TESTING |
+| 28 | Testing & E2E | **PARTIAL** | 461 backend tests + **25 frontend vitest tests** (2026-12-23) + build PASS + live voice/WhatsApp/graph runs. **Gaps:** load tests, E2E UI tests |
+| 29 | Final documentation (10 docs) | **PASS** | All 8 named docs delivered (FINAL_REPORT, VOICE_SYSTEM, AGENT_SYSTEM, INTEGRATIONS, SECURITY, SETUP_GUIDE, TROUBLESHOOTING, TESTING) + FEATURE_INVENTORY, ARCHITECTURE, KEY_SETUP, USER_GUIDE, KNOWN_GAPS + dept docs — 24 total (2026-12-23) |
 | 30 | Definition of complete | **PASS** | Ye hi bar hai — har phase is par check hoga |
 | 31 | Execution instructions | **PASS** | Plan neeche; continuous execution jaari |
 
@@ -101,12 +101,14 @@ unavoidable decision.
 - Dependency-aware task execution (parallel independent subtasks),
   agent I/O schemas, structured agent messages.
 
-### Phase F — Docs completion (§29)
-- Missing 8 docs (FINAL_REPORT, VOICE_SYSTEM, ...) — real content,
-  evidence-based.
+### Phase F — Docs completion (§29) ✅ (2026-12-23)
+- Saare 8 docs delivered — real content, evidence-based
+  (FINAL_REPORT, VOICE_SYSTEM, AGENT_SYSTEM, INTEGRATIONS, SECURITY,
+  SETUP_GUIDE, TROUBLESHOOTING, TESTING).
 
-### Phase G — Frontend tests + load baseline (§28)
-- Vitest install + component tests; Locust/k6 basic baseline.
+### Phase G — Frontend tests + load baseline (§28) — IN PROGRESS
+- ✅ Vitest install + 25 component/unit tests (2026-12-23)
+- ⏳ Lint cleanup (53 pre-existing); Locust/k6 basic baseline.
 
 Har phase ke baad: tests → commit → push → agla phase. Inventory
 (Feature/KNOWN_GAPS) update hoti rahegi.
