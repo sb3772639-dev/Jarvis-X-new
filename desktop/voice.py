@@ -2149,6 +2149,9 @@ def local_command(text: str, used_lang: str) -> str | None:
     return None
 
 
+_RETRY_DELAY_S = 1.5  # transient network error ke beech ka gap (resume fix)
+
+
 def run_command_on_server(server: str, token: str, text: str,
                           locale: str | None = None, timeout: int = 180) -> str:
     """POST the transcript and return words to speak back.
@@ -2169,17 +2172,35 @@ def run_command_on_server(server: str, token: str, text: str,
         headers={"Content-Type": "application/json", "X-Agent-Token": token},
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode() or "{}")
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403):
-            return ("I am not paired with the JARVIS X server any more. "
-                    "Run pairing again.")
-        logger.error("server rejected the command: HTTP %s", exc.code)
-        return f"The server refused that command, HTTP {exc.code}."
-    except Exception as exc:  # noqa: BLE001
-        logger.error("server unreachable: %s", exc)
+    # Sleep-resume ke baad Windows ka pehla connection aksar WinError 64
+    # ("specified network name is no longer available") deta hai — ek
+    # chhota retry network stack ko reset hone deta hai. Timeout retry
+    # nahi karta (server slow hai; dobara wait sirf aur intezar badhayega).
+    attempts = 2
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode() or "{}")
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                return ("I am not paired with the JARVIS X server any more. "
+                        "Run pairing again.")
+            logger.error("server rejected the command: HTTP %s", exc.code)
+            return f"The server refused that command, HTTP {exc.code}."
+        except TimeoutError:
+            logger.error("server timed out after %ss", timeout)
+            return "The JARVIS X server took too long to answer."
+        except Exception as exc:  # noqa: BLE001
+            if attempt < attempts:
+                logger.warning(
+                    "server unreachable (attempt %d/%d): %s — retrying in %.1fs",
+                    attempt, attempts, exc, _RETRY_DELAY_S)
+                time.sleep(_RETRY_DELAY_S)
+                continue
+            logger.error("server unreachable: %s", exc)
+            return "I could not reach the JARVIS X server."
+    else:
         return "I could not reach the JARVIS X server."
 
     reply = (data.get("reply") or "").strip()

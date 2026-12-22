@@ -8,6 +8,7 @@
 #   5. Awaz mein greeting ("Assalam o Alaikum Sir! Jarvis online...")
 #   6. "Hey Jarvis" voice listener start (bola kar kaam karwao)
 #   7. Browser mein dashboard khol do
+#   8. Watchdog start (backend/listener mar jaye toh khud dobara chalu)
 # Chalao:  powershell -ExecutionPolicy Bypass -File infra\start_jarvis.ps1
 # =====================================================================
 param(
@@ -143,6 +144,30 @@ if (-not $NoVoice) {
 if (-not $NoBrowser -and $webOk) {
     Start-Process "http://localhost:3000/dashboard"
     Log "Browser: dashboard khul gaya"
+}
+
+# ---------- 8. Watchdog (backend + listener self-heal, §15) ----------
+# Health 3 baar fail = backend restart; voice.log 120s purana = listener
+# restart. Restart-storm se cooldown (300s) bachata hai.
+$wd = Join-Path $Root "infra\jarvis_watchdog.py"
+$wdRunning = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like '*jarvis_watchdog.py*' }
+if ((Test-Path $wd) -and -not $wdRunning) {
+    $wpy = Join-Path $Root "backend\.venv\Scripts\python.exe"
+    if (-not (Test-Path $wpy)) { $wpy = "python" }
+    $wdArgs = @(('"' + $wd + '"'))
+    if ($NoVoice) { $wdArgs += "--no-listener" }
+    Start-Process -FilePath $wpy `
+        -ArgumentList $wdArgs `
+        -WorkingDirectory $Root `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $LogDir "watchdog.out.log") `
+        -RedirectStandardError  (Join-Path $LogDir "watchdog.err.log")
+    Log "Watchdog: start kiya (backend + listener self-heal)"
+} elseif ($wdRunning) {
+    Log "Watchdog: pehle se chal raha hai"
+} else {
+    Log "Watchdog: MILA NAHI ($wd)"
 }
 
 Log "==== Jarvis boot mukammal ===="

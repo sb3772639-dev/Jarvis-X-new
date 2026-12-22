@@ -43,8 +43,24 @@ async def lifespan(app: FastAPI):
 
         scheduler_task = asyncio.create_task(scheduler_loop(scheduler_stop))
 
+    # System-sleep resume detection (§15) — wake par stale DB pool /
+    # Redis client reset. Test env me OFF: wahan :memory: DB ka dispose
+    # chal rahi test data phenk dega.
+    resume_stop = asyncio.Event()
+    resume_task: asyncio.Task | None = None
+    if settings.app_env != "test":
+        from app.core.resume import resume_watcher
+
+        resume_task = asyncio.create_task(resume_watcher(resume_stop))
+
     yield
 
+    resume_stop.set()
+    if resume_task:
+        try:
+            await asyncio.wait_for(resume_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError):
+            resume_task.cancel()
     if scheduler_task:
         scheduler_stop.set()
         try:

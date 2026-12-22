@@ -110,6 +110,22 @@ def check_limit(key: str, limit: int, window_sec: int = 60) -> None:
         _check_memory(key, limit, window_sec)
 
 
+def drop_redis_client() -> None:
+    """Resume/recovery ke liye: stale client phenk do (§15).
+
+    Sleep ke baad TCP session mar chuka hota hai — purana client har
+    call par 0.25s timeout dega. Naya client agle check par khud ban jata
+    hai (`_get_redis`). Keys ko chhuta nahi (sliding window zinda rehti).
+    """
+    global _redis_client
+    client, _redis_client = _redis_client, None
+    if client is not None:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001 — best-effort cleanup
+            pass
+
+
 def reset() -> None:
     global _redis_warned
     with _lock:
