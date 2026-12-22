@@ -39,7 +39,7 @@
 | 12 | Approval center + emergency stop | **PASS** | Approvals page + per-action approvals + TTL + e-stop (hotkey activate-only, dashboard unlock) + audit history |
 | 13 | Backend/DB/API completion | **PARTIAL** | 25 routers, RBAC, audit, WS, ratelimit, alembic baseline. **Gaps:** PostgreSQL apply/RLS unverified, WS events only for notifications, durable job queue |
 | 14 | Memory & personal context | **PASS** | Memory page (inspect/correct/delete, per-user), chat persistence, no secrets in memory |
-| 15 | Health + self-recovery | **PARTIAL** | Health page (15s probes, hardware), mic self-heal, AI provider chain fallback. **Gaps:** backend wedge-after-sleep (WinError 64) **NOT FIXED**, process watchdog/auto-rollback, task-recovery-on-restart |
+| 15 | Health + self-recovery | **PARTIAL** | Health page (15s probes, hardware), mic self-heal, AI provider chain fallback, **resume detector (wall-clock gap → DB pool + Redis reset), listener WinError-64 retry, process watchdog (backend+listener, cooldown, boot script §8)** — tests `test_self_recovery.py` 15/15. **Gap:** task-recovery-on-restart |
 | 16 | Trading (IBKR paper first) | **PARTIAL** | Paper complete: 8 tables, 16 endpoints, risk caps (D2), backtest, journal, 32 tests. **BLOCKED:** live broker adapter (needs broker choice + keys). No fabricated data |
 | 17 | Dropshipping ZENVORA | **PARTIAL** | 24 routes, margin calc computed, CSV import, scheduler automation, 48 tests. **BLOCKED/BY DESIGN:** Shopify keys, research = demo-labeled |
 | 18 | ZENVORA BI (competitor/profit/recovery/global/CEO) | **PARTIAL** | Profit calc + sales analytics real. **Gaps:** competitor intel, auto-recovery, global expansion, CEO daily brief |
@@ -48,7 +48,7 @@
 | 21 | Software dev department | **PARTIAL** | Tests/build/git/docs run by agent; computer page + jobs page. **Gaps:** in-product repo inspect/edit UI, code-review workflow |
 | 22 | Productivity & ops | **PARTIAL** | Tasks/projects/workflows/documents/HR/inventory real. **Gaps:** calendar UI, meeting summaries, invoice mgmt UI depth |
 | 23 | Integration & API management center | **PASS** | Integrations page + MCP + KEY_SETUP.md (exact dashboards/env names) + connection tests |
-| 24 | **Premium futuristic JARVIS UI/UX** | **NOT IMPLEMENTED** | Current UI = clean monochrome dashboard, **no holographic core, no state-driven animation, no waveform, no cinematic identity** ← **biggest visual gap** |
+| 24 | **Premium futuristic JARVIS UI/UX** | **PARTIAL** | **Phase B done:** `JarvisCore` holographic core (state-driven: idle/listening/executing/approval/error/offline from REAL data) on login + Command Center hero, status chips, cinematic CSS (reduced-motion safe), hydration fix. **Gaps:** live waveform, department-specific cinematic screens, back/ops visual depth |
 | 25 | 24/7 background assistant | **PARTIAL** | Startup scripts, tray, scheduler, health checks. Honest: laptop off = off (documented) |
 | 26 | Security/permissions/privacy | **PASS** | JWT+MFA, RBAC, audit, injection guard, rate limit, encrypted creds, approval expiry, e-stop |
 | 27 | Error handling & recovery | **PARTIAL** | Structured errors + honest messages everywhere. **Gaps:** partial-execution reporting granularity, queue recovery |
@@ -67,25 +67,35 @@ unavoidable decision.
 ### Phase A — Audit + baseline ✅ (2026-12-21)
 407 tests + build PASS + ye doc + WhatsApp commit `235c357`.
 
-### Phase B — Premium cinematic UI (§24, biggest visible gap)
+### Phase B — Premium cinematic UI (§24, biggest visible gap) ✅ (`30f1207`)
 1. `JarvisCore` component: holographic rotating rings + particles,
    **state-driven** (idle/listening/thinking/executing/speaking/
    approval-pending/error/offline) — state = REAL system data
    (health endpoint, WS events, approvals count, agent runs, e-stop).
+   Tick coordinates literals (Node vs Chrome `Math.sin` last-digit
+   hydration mismatch fix).
 2. Command Center upgrade: core + live waveform-ish activity strip +
    system chips — real backend data only (no fake gauges).
 3. Design tokens: cinematic gradients (controlled), glass panels,
    motion = resource-aware + `prefers-reduced-motion` respected.
-4. Proof: `next build` + route smoke + no dead controls.
+4. Proof: `next build` + browser screenshots + 0 console errors.
 
-### Phase C — Voice control panel (§6 interface)
-- Mic/speaker selection, wake settings, STT/TTS provider status,
-  latency diagnostics — sab **real backend endpoints** (voice_config
-  read/write + self-test data), no fake meters.
+### Phase C — Voice control panel (§6 interface) ✅ (`b349910`)
+- `/voice/status|config|tts` endpoints (real voice.log/file data,
+  whitelist+clamp, RBAC `org.edit`, audit) + live UI panel: input level,
+  measured latency, providers, wake/mic/TTS controls. Tests 10/10.
+  Visual proof: LISTENER LIVE + RMS 2907 + real wake/stt/ack numbers.
 
-### Phase D — Self-recovery (§15)
-- Backend wedge-after-sleep (WinError 64) reproduce → diagnose → fix
-  (reconnect/watchdog) → test. Process watchdog for listener/backend.
+### Phase D — Self-recovery (§15) ✅ (2026-12-21)
+- Diagnose: outbound httpx = per-call fresh clients (safe), Redis
+  timeouts 0.25s (safe) → wedge = stale pooled resources + listener's
+  first post-sleep connection (WinError 64).
+- Fix: `app/core/resume.py` wall-clock gap watcher → DB pool dispose +
+  Redis client reset (lifespan, OFF in test env); listener
+  `run_command_on_server` = 1 transient retry (timeout/HTTP no-retry);
+  `infra/jarvis_watchdog.py` (health 3-strike backend restart, voice.log
+  120s stale listener restart, 300s cooldown, pure `decide()`),
+  boot script §8. Tests `test_self_recovery.py` **15/15**.
 
 ### Phase E — Orchestration depth (§10/§11)
 - Dependency-aware task execution (parallel independent subtasks),

@@ -63,12 +63,14 @@ from app.models.work import (  # noqa: F401
     EmergencyStop,
     Project,
     Task,
+    TaskGraphRun,
     Workflow,
 )
 
 __all__ = [
     "AuditLog", "Organization", "User", "Membership", "UserSession", "Department",
     "Project", "Task", "Workflow", "Approval", "EmergencyStop",
+    "TaskGraphRun",
     "Lead", "Customer", "Deal",
     "Employee", "Attendance", "LeaveRequest", "Candidate",
     "Invoice", "Quotation",

@@ -35,6 +35,77 @@ type Project = {
   status: string;
 };
 
+type Specialist = {
+  name: string;
+  display_name: string;
+  description: string;
+};
+
+type GraphRun = {
+  id: string;
+  goal: string;
+  status: string; // running | completed | failed | cancelled
+  progress: number;
+  nodes_count: number;
+  created_at: string | null;
+  finished_at: string | null;
+};
+
+type GraphNode = {
+  id: string;
+  title?: string;
+  agent: string;
+  goal: string;
+  depends_on: string[];
+  input: Record<string, unknown>;
+  timeout_s: number;
+  retries: number;
+  risk: string;
+};
+
+type NodeResult = {
+  status: string; // ok | failed | blocked | stopped | skipped | cancelled | timeout
+  output: string;
+  error: string | null;
+  attempts: number;
+  duration_ms: number;
+  verification: string;
+};
+
+type GraphMsg = {
+  frm: string;
+  to: string;
+  type: string;
+  payload: Record<string, unknown>;
+  at: string;
+};
+
+type GraphDetail = GraphRun & {
+  nodes: GraphNode[];
+  results: Record<string, NodeResult>;
+  messages: GraphMsg[];
+};
+
+type DraftNode = {
+  key: string;
+  id: string;
+  agent: string;
+  goal: string;
+  deps: string;
+  input: string; // JSON text — server par bhi validate hota hai
+};
+
+function blankNode(): DraftNode {
+  return {
+    key: crypto.randomUUID(),
+    id: "",
+    agent: "research",
+    goal: "",
+    deps: "",
+    input: "",
+  };
+}
+
 const STATUSES = ["todo", "in_progress", "review", "blocked", "done", "cancelled"];
 const PRIORITIES = ["low", "medium", "high", "urgent"];
 
@@ -267,6 +338,480 @@ export default function TasksPage() {
             </Button>
             <Button type="submit" disabled={busy}>
               {busy ? "Creating…" : "Create task"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <GraphsPanel canAi={can("ai.chat")} />
+    </div>
+  );
+}
+
+/** Agent Task Graphs — dependency-aware multi-agent runs (spec §10).
+ * Live progress polling sirf tab jab koi run chal raha ho. */
+function GraphsPanel({ canAi }: { canAi: boolean }) {
+  const [graphs, setGraphs] = useState<GraphRun[]>([]);
+  const [agents, setAgents] = useState<Specialist[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [detail, setDetail] = useState<GraphDetail | null>(null);
+  const [busyId, setBusyId] = useState("");
+  const [openNew, setOpenNew] = useState(false);
+  const [goal, setGoal] = useState("");
+  const [nodes, setNodes] = useState<DraftNode[]>([blankNode()]);
+  const [formErr, setFormErr] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const g = await api<GraphRun[]>("/agents/graphs");
+      setGraphs(Array.isArray(g) ? g : []);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load graphs");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // setTimeout: effect body me direct load() = react-hooks/set-state-in-effect
+    const t = setTimeout(() => void load(), 0);
+    return () => clearTimeout(t);
+  }, [load]);
+
+  const anyRunning = graphs.some((g) => g.status === "running");
+  useEffect(() => {
+    if (!anyRunning) return;
+    const t = setInterval(() => void load(), 4000);
+    return () => clearInterval(t);
+  }, [anyRunning, load]);
+
+  useEffect(() => {
+    void api<Specialist[]>("/ai/agents")
+      .then((list) => setAgents(Array.isArray(list) ? list : []))
+      .catch(() => setAgents([]));
+  }, []);
+
+  const detailId = detail?.id ?? "";
+  const detailRunning = detail?.status === "running";
+  useEffect(() => {
+    if (!detailId || !detailRunning) return;
+    const t = setInterval(() => {
+      void api<GraphDetail>(`/agents/graphs/${detailId}`)
+        .then(setDetail)
+        .catch(() => undefined); // poll fail = agla tick try karega
+    }, 2500);
+    return () => clearInterval(t);
+  }, [detailId, detailRunning]);
+
+  const openDetail = useCallback(async (id: string) => {
+    try {
+      setDetail(await api<GraphDetail>(`/agents/graphs/${id}`));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load run");
+    }
+  }, []);
+
+  async function cancelRun(id: string) {
+    setBusyId(id);
+    try {
+      await api(`/agents/graphs/${id}/cancel`, { method: "POST" });
+      await load();
+      if (detailId === id) await openDetail(id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Cancel failed");
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function createGraph(e: React.FormEvent) {
+    e.preventDefault();
+    setFormErr("");
+    const parsed: Record<string, unknown>[] = [];
+    for (const n of nodes) {
+      let input: Record<string, unknown> = {};
+      if (n.input.trim()) {
+        try {
+          const v: unknown = JSON.parse(n.input);
+          if (v === null || typeof v !== "object" || Array.isArray(v)) {
+            throw new Error("not an object");
+          }
+          input = v as Record<string, unknown>;
+        } catch {
+          setFormErr(`Node "${n.id || "?"}": input must be a JSON object.`);
+          return;
+        }
+      }
+      parsed.push({
+        id: n.id.trim(),
+        agent: n.agent,
+        goal: n.goal.trim(),
+        depends_on: n.deps.split(",").map((s) => s.trim()).filter(Boolean),
+        input,
+      });
+    }
+    setSubmitting(true);
+    try {
+      const res = await api<{ run_id: string }>("/agents/graphs", {
+        method: "POST",
+        json: { goal: goal.trim(), nodes: parsed },
+      });
+      setOpenNew(false);
+      setGoal("");
+      setNodes([blankNode()]);
+      await load();
+      await openDetail(res.run_id);
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : "Start failed");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const statusTone = (s: string) =>
+    s === "completed" ? "active" : s === "running" ? "pending" : "error";
+
+  return (
+    <div className="mt-8">
+      <SectionTitle
+        title="Agent Task Graphs"
+        subtitle="Multi-agent runs with dependencies — independent nodes run in parallel"
+        action={
+          canAi ? (
+            <Button onClick={() => setOpenNew(true)}>+ New graph</Button>
+          ) : undefined
+        }
+      />
+
+      {error && (
+        <div role="alert" className="mb-4 rounded-lg border border-zinc-500/40 bg-zinc-500/10 px-3 py-2 text-sm text-zinc-200">
+          {error}
+        </div>
+      )}
+
+      {loading ? (
+        <Spinner label="Loading graphs" />
+      ) : graphs.length === 0 ? (
+        <EmptyState
+          title="No graph runs yet"
+          hint="Chain agents with dependencies — e.g. research → finance + marketing → report."
+          action={
+            canAi ? (
+              <Button onClick={() => setOpenNew(true)}>+ New graph</Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <Card className="!p-0 overflow-x-auto">
+          <table className="jx-table">
+            <thead>
+              <tr>
+                <th>Goal</th>
+                <th>Status</th>
+                <th>Progress</th>
+                <th>Nodes</th>
+                <th>Started</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {graphs.map((g) => (
+                <tr key={g.id}>
+                  <td>
+                    <div className="font-medium text-white">{g.goal}</div>
+                  </td>
+                  <td>
+                    <Badge status={statusTone(g.status)} label={g.status} />
+                  </td>
+                  <td>
+                    <div className="flex items-center gap-2">
+                      <div className="h-1.5 w-24 overflow-hidden rounded-full bg-zinc-700">
+                        <div
+                          className="h-full rounded-full bg-emerald-400 transition-all"
+                          style={{ width: `${g.progress}%` }}
+                        />
+                      </div>
+                      <span className="text-xs text-jx-muted">{g.progress}%</span>
+                    </div>
+                  </td>
+                  <td className="text-sm text-jx-muted">{g.nodes_count}</td>
+                  <td className="text-sm text-jx-muted">{fmtDate(g.created_at)}</td>
+                  <td className="whitespace-nowrap text-right">
+                    <button
+                      onClick={() => void openDetail(g.id)}
+                      className="mr-3 text-xs text-zinc-400 hover:text-zinc-200"
+                    >
+                      View
+                    </button>
+                    {g.status === "running" && canAi && (
+                      <button
+                        onClick={() => void cancelRun(g.id)}
+                        disabled={busyId === g.id}
+                        className="text-xs text-red-400 hover:text-red-300 disabled:opacity-50"
+                      >
+                        {busyId === g.id ? "Cancelling…" : "Cancel"}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+
+      {/* -------- run detail -------- */}
+      <Modal
+        open={!!detail}
+        title={detail ? `Graph run — ${detail.status}` : "Graph run"}
+        onClose={() => setDetail(null)}
+      >
+        {detail && (
+          <div className="space-y-4">
+            <div>
+              <div className="mb-1 flex items-center justify-between text-sm">
+                <span className="text-jx-muted">{detail.goal}</span>
+                <span className="text-jx-muted">{detail.progress}%</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-700">
+                <div
+                  className="h-full rounded-full bg-emerald-400 transition-all"
+                  style={{ width: `${detail.progress}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="jx-table">
+                <thead>
+                  <tr>
+                    <th>Node</th>
+                    <th>Agent</th>
+                    <th>Status</th>
+                    <th>Tries</th>
+                    <th>Time</th>
+                    <th>Output / Error</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {detail.nodes.map((n) => {
+                    const r = detail.results[n.id];
+                    return (
+                      <tr key={n.id}>
+                        <td>
+                          <div className="font-medium text-white">{n.id}</div>
+                          {n.depends_on.length > 0 && (
+                            <div className="text-xs text-jx-muted">
+                              after: {n.depends_on.join(", ")}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-sm text-jx-muted">{n.agent}</td>
+                        <td>
+                          <Badge
+                            status={
+                              !r
+                                ? "pending"
+                                : r.status === "ok"
+                                  ? "active"
+                                  : "error"
+                            }
+                            label={r?.status ?? "queued"}
+                          />
+                        </td>
+                        <td className="text-sm text-jx-muted">
+                          {r ? `${r.attempts}` : "—"}
+                        </td>
+                        <td className="text-sm text-jx-muted">
+                          {r ? `${r.duration_ms}ms` : "—"}
+                        </td>
+                        <td className="max-w-[18rem]">
+                          <div className="line-clamp-3 text-xs text-jx-muted">
+                            {r?.error
+                              ? r.error
+                              : r?.output || "—"}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {detail.messages.length > 0 && (
+              <div>
+                <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-jx-muted">
+                  Messages
+                </div>
+                <ul className="max-h-40 space-y-1 overflow-y-auto text-xs text-jx-muted">
+                  {detail.messages.map((m, i) => (
+                    <li key={i} className="rounded bg-zinc-800/60 px-2 py-1">
+                      <span className="text-zinc-500">{m.at}</span>{" "}
+                      <span className="text-zinc-300">{m.frm}</span> →{" "}
+                      <span className="text-zinc-300">{m.to}</span>:
+                      {" "}{m.type}
+                      {typeof m.payload?.error === "string" && m.payload.error
+                        ? ` — ${m.payload.error}`
+                        : ""}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              {detail.status === "running" && canAi && (
+                <Button
+                  variant="danger"
+                  disabled={busyId === detail.id}
+                  onClick={() => void cancelRun(detail.id)}
+                >
+                  {busyId === detail.id ? "Cancelling…" : "Cancel run"}
+                </Button>
+              )}
+              <Button variant="ghost" onClick={() => setDetail(null)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* -------- new graph -------- */}
+      <Modal
+        open={openNew}
+        title="New task graph"
+        onClose={() => setOpenNew(false)}
+      >
+        <form onSubmit={createGraph} className="space-y-4">
+          <Input
+            label="Overall goal"
+            required
+            value={goal}
+            onChange={(e) => setGoal(e.target.value)}
+            placeholder="Research a market and draft a launch plan"
+          />
+
+          <div className="space-y-3">
+            {nodes.map((n, idx) => (
+              <fieldset
+                key={n.key}
+                className="rounded-lg border border-zinc-700/60 p-3"
+              >
+                <legend className="px-1 text-xs font-semibold text-jx-muted">
+                  Node {idx + 1}
+                </legend>
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    label="Node id"
+                    required
+                    value={n.id}
+                    onChange={(e) =>
+                      setNodes((ns) =>
+                        ns.map((x, i) =>
+                          i === idx ? { ...x, id: e.target.value } : x,
+                        ),
+                      )
+                    }
+                    placeholder="research1"
+                  />
+                  <Select
+                    label="Agent"
+                    value={n.agent}
+                    onChange={(e) =>
+                      setNodes((ns) =>
+                        ns.map((x, i) =>
+                          i === idx ? { ...x, agent: e.target.value } : x,
+                        ),
+                      )
+                    }
+                  >
+                    {agents.map((a) => (
+                      <option key={a.name} value={a.name}>
+                        {a.display_name}
+                      </option>
+                    ))}
+                    {agents.length === 0 && (
+                      <option value="research">research</option>
+                    )}
+                  </Select>
+                </div>
+                <Input
+                  label="Goal"
+                  required
+                  value={n.goal}
+                  onChange={(e) =>
+                    setNodes((ns) =>
+                      ns.map((x, i) =>
+                        i === idx ? { ...x, goal: e.target.value } : x,
+                      ),
+                    )
+                  }
+                  placeholder="What this node should do"
+                />
+                <Input
+                  label="Depends on (comma-separated node ids)"
+                  value={n.deps}
+                  onChange={(e) =>
+                    setNodes((ns) =>
+                      ns.map((x, i) =>
+                        i === idx ? { ...x, deps: e.target.value } : x,
+                      ),
+                    )
+                  }
+                  placeholder="research1"
+                />
+                <Input
+                  label='Input (JSON object, optional) — e.g. {"topic": "AI"}'
+                  value={n.input}
+                  onChange={(e) =>
+                    setNodes((ns) =>
+                      ns.map((x, i) =>
+                        i === idx ? { ...x, input: e.target.value } : x,
+                      ),
+                    )
+                  }
+                  placeholder='{"topic": "AI market"}'
+                />
+                {nodes.length > 1 && (
+                  <button
+                    type="button"
+                    className="text-xs text-red-400 hover:text-red-300"
+                    onClick={() =>
+                      setNodes((ns) => ns.filter((_, i) => i !== idx))
+                    }
+                  >
+                    Remove node
+                  </button>
+                )}
+              </fieldset>
+            ))}
+          </div>
+
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => setNodes((ns) => [...ns, blankNode()])}
+          >
+            + Add node
+          </Button>
+
+          {formErr && (
+            <div role="alert" className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+              {formErr}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" onClick={() => setOpenNew(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? "Starting…" : "Start graph"}
             </Button>
           </div>
         </form>

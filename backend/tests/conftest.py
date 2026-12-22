@@ -5,7 +5,18 @@ import os
 import uuid
 
 # MUST be set before app imports (settings are cached at import time)
-os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
+# File-based DB (not :memory:) + NullPool in _engine_kwargs(): har test ka
+# event loop naya hota hai aur StaticPool ka ek hi connection apna
+# asyncio.Lock pehle wale loop par bind kar deta hai — contention par
+# "bound to a different event loop" (taskgraph background-persist vs
+# request ne ye pakda tha). NullPool = har checkout fresh connection =
+# koi cross-loop lock nahi. Prod (single loop) ye kabhi face nahi karta.
+import pathlib as _pathlib
+import tempfile as _tempfile
+
+_test_db = _pathlib.Path(_tempfile.gettempdir()) / "jarvis_pytest.db"
+_test_db.unlink(missing_ok=True)  # har run me fresh schema
+os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_test_db.as_posix()}"
 os.environ["APP_ENV"] = "test"
 os.environ["SECRET_KEY"] = "test-secret-key-for-unit-tests-only"
 os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-for-unit-tests-only"

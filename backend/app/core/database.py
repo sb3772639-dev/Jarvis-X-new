@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool, StaticPool
 
 from app.core.config import settings
 
@@ -35,6 +35,12 @@ def _engine_kwargs() -> dict:
         kwargs["connect_args"] = {"check_same_thread": False}
         if ":memory:" in settings.database_url:
             kwargs["poolclass"] = StaticPool
+    if settings.app_env == "test":
+        # Fresh connection per checkout — pytest har test ko naya event
+        # loop deta hai; pooled connection ka asyncio.Lock (execute mutex)
+        # pehle loop par bind ho kar baad me "bound to a different event
+        # loop" deta hai. (Prod single loop = ye state kabhi banti hi nahi.)
+        kwargs["poolclass"] = NullPool
     return kwargs
 
 

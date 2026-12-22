@@ -127,3 +127,32 @@ class EmergencyStop(Base):
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     activated_by: Mapped[str | None] = mapped_column(UUID, nullable=True)
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TaskGraphRun(Base):
+    """Dependency-aware multi-agent task graph run (spec §10).
+
+    nodes = JSON array of node specs (id/agent/goal/depends_on/input/
+    timeout/retries/risk). results = {node_id: {status, output, error,
+    attempts, duration_ms, verification}} — har node ka asli outcome.
+    messages = structured inter-agent messages (from/to/type/payload).
+    """
+
+    __tablename__ = "task_graph_runs"
+
+    id: Mapped[str] = mapped_column(UUID, primary_key=True)
+    organization_id: Mapped[str] = mapped_column(UUID, index=True)
+    goal: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="running", index=True)
+    # running | completed | failed | cancelled
+    nodes: Mapped[str] = mapped_column(Text, default="[]")
+    results: Mapped[str] = mapped_column(Text, default="{}")
+    messages: Mapped[str] = mapped_column(Text, default="[]")
+    progress: Mapped[int] = mapped_column(Integer, default=0)  # 0-100
+    created_by: Mapped[str | None] = mapped_column(UUID, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

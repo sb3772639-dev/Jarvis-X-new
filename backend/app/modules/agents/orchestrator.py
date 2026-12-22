@@ -12,7 +12,7 @@ import json
 import logging
 import re
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -58,6 +58,13 @@ class AgentSpec:
     system_prompt: str
     triggers: tuple[str, ...] = ()
     tools: tuple[str, ...] = ()
+    # Structured input contract (spec §11) — JSON-schema subset:
+    # {"required": [...], "properties": {key: {"type": "string"|...}}}.
+    # Task-graph nodes ka `input` isi par validate hota hai aur goal me
+    # JSON ke taur par agent ko milta hai. Khali dict = free-form goal.
+    # Unknown extra keys allowed (forward-compat); sirf declared types
+    # + required check hote hain.
+    input_schema: dict = field(default_factory=dict)
 
 
 SPECIALISTS: dict[str, AgentSpec] = {
@@ -224,6 +231,61 @@ SPECIALISTS: dict[str, AgentSpec] = {
         tools=(),
     ),
 }
+
+
+# Structured input contracts (spec §11) — har agent ke asli tool
+# params se grounded. Task-graph node ka `input` inhi par validate hota
+# hai (required + declared types; extra keys allowed) aur goal me JSON
+# ke taur par agent ko milta hai. Agents jinke tools koi structured
+# arg nahi lete (jarvis/trading/dropshipping) free-form rehte hain.
+_INPUT_SCHEMAS: dict[str, dict] = {
+    "research": {
+        "required": ["topic"],
+        "properties": {"topic": {"type": "string"},
+                       "focus": {"type": "string"}},
+    },
+    "business": {
+        "required": ["objective"],
+        "properties": {"objective": {"type": "string"},
+                       "due": {"type": "string"}},
+    },
+    "finance": {
+        "properties": {"status": {"type": "string"},
+                       "limit": {"type": "integer"}},
+    },
+    "hr": {"properties": {"limit": {"type": "integer"}}},
+    "crm": {
+        "properties": {"query": {"type": "string"},
+                       "status": {"type": "string"}},
+    },
+    "marketing": {
+        "required": ["topic"],
+        "properties": {"topic": {"type": "string"}},
+    },
+    "support": {"properties": {"status": {"type": "string"}}},
+    "document": {
+        "properties": {"query": {"type": "string"},
+                       "limit": {"type": "integer"}},
+    },
+    "computer": {
+        "required": ["action", "target"],
+        "properties": {"action": {"type": "string"},
+                       "target": {"type": "string"}},
+    },
+    "security": {"properties": {"limit": {"type": "integer"}}},
+    "outreach": {
+        "properties": {"query": {"type": "string"},
+                       "limit": {"type": "integer"}},
+    },
+    "video": {
+        "properties": {"topic": {"type": "string"},
+                       "seconds": {"type": "integer"}},
+    },
+}
+for _name, _schema in _INPUT_SCHEMAS.items():
+    _base = SPECIALISTS.get(_name)
+    if _base is not None:
+        SPECIALISTS[_name] = replace(_base, input_schema=_schema)
 
 
 def route_agent(text: str) -> AgentSpec:

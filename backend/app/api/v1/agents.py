@@ -1,11 +1,12 @@
 """Agent runs, approval gates, emergency stop (Security Center controls)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
@@ -15,7 +16,7 @@ from app.core.audit import record_audit
 from app.core.deps import CurrentUser, CurrentUserDep, DbSession, require_permission
 from app.core.errors import Conflict, Forbidden, NotFound
 from app.models.ai import AgentRun
-from app.models.work import Approval, EmergencyStop
+from app.models.work import Approval, EmergencyStop, TaskGraphRun
 
 logger = logging.getLogger("jarvis.agents")
 
@@ -748,3 +749,120 @@ async def agent_emergency_stop(
                 "authenticated user approval dein — hotkey sirf lock "
                 "karta hai, unlock nahi.",
     }
+
+
+# ------------------------------------------- task graphs (spec §10/§11)
+class GraphNodeIn(BaseModel):
+    id: str = Field(min_length=1, max_length=50,
+                    pattern=r"^[a-z0-9][a-z0-9_-]{0,49}$")
+    title: str = Field(default="", max_length=200)
+    agent: str = Field(min_length=1, max_length=50)
+    goal: str = Field(min_length=3, max_length=4000)
+    depends_on: list[str] = Field(default_factory=list, max_length=20)
+    input: dict[str, Any] = Field(default_factory=dict)
+    timeout_s: float = Field(default=120.0, ge=5.0, le=600.0)
+    retries: int = Field(default=1, ge=0, le=3)
+    risk: str = Field(default="safe", pattern=r"^(safe|sensitive)$")
+
+
+class GraphIn(BaseModel):
+    goal: str = Field(min_length=3, max_length=4000)
+    nodes: list[GraphNodeIn] = Field(min_length=1, max_length=50)
+
+
+def _graph_dump(row: TaskGraphRun, detail: bool = False) -> dict:
+    out: dict[str, Any] = {
+        "id": row.id, "goal": row.goal, "status": row.status,
+        "progress": row.progress,
+        "nodes_count": len(json.loads(row.nodes or "[]")),
+        "created_at": (row.created_at.isoformat()
+                       if row.created_at else None),
+        "finished_at": (row.finished_at.isoformat()
+                        if row.finished_at else None),
+    }
+    if detail:
+        out.update({
+            "nodes": json.loads(row.nodes or "[]"),
+            "results": json.loads(row.results or "{}"),
+            "messages": json.loads(row.messages or "[]"),
+        })
+    return out
+
+
+@router.post("/graphs", status_code=201)
+async def start_graph(body: GraphIn, ctx: ManageDep, db: DbSession) -> dict:
+    """Dependency-aware agent graph (spec §10) — validate → background me
+    execute. Parallel independent levels, per-node timeout/retry,
+    honest per-node outcomes. UI kabhi block nahi hota."""
+    from app.modules.agents import taskgraph
+
+    raw = [n.model_dump() for n in body.nodes]
+    nodes = taskgraph.parse_graph(raw)  # honest 422 (cycle/unknown/schema)
+    run_id = str(uuid.uuid4())
+    db.add(TaskGraphRun(
+        id=run_id, organization_id=ctx.org_id, goal=body.goal,
+        status="running", nodes=json.dumps(raw, ensure_ascii=False),
+        results="{}", messages="[]", progress=0, created_by=ctx.user_id,
+    ))
+    await record_audit(
+        db, organization_id=ctx.org_id, action="agent.graph_run",
+        actor_user_id=ctx.user_id, entity="task_graph_run",
+        entity_id=run_id, detail={"goal": body.goal[:200],
+                                  "nodes": len(raw)},
+    )
+    await db.commit()
+    # Commit ke baad hi task start — warna row visibility race.
+    asyncio.create_task(taskgraph.execute_graph(
+        run_id, nodes=nodes, org_id=ctx.org_id, user_id=ctx.user_id,
+        role=ctx.role, locale=ctx.user.locale))
+    return {"run_id": run_id, "status": "running", "nodes": len(raw)}
+
+
+@router.get("/graphs")
+async def list_graphs(
+    ctx: ManageDep, db: DbSession,
+    limit: int = Query(default=20, ge=1, le=100),
+) -> list[dict]:
+    rows = (await db.scalars(
+        select(TaskGraphRun)
+        .where(TaskGraphRun.organization_id == ctx.org_id)
+        .order_by(TaskGraphRun.created_at.desc())
+        .limit(limit))).all()
+    return [_graph_dump(r) for r in rows]
+
+
+@router.get("/graphs/{run_id}")
+async def get_graph(run_id: str, ctx: ManageDep, db: DbSession) -> dict:
+    row = await db.get(TaskGraphRun, run_id)
+    if row is None or row.organization_id != ctx.org_id:
+        raise NotFound("Task graph run nahi mila.")
+    return _graph_dump(row, detail=True)
+
+
+@router.post("/graphs/{run_id}/cancel")
+async def cancel_graph(run_id: str, ctx: ManageDep, db: DbSession) -> dict:
+    """Cancel: live executor ko signal, warna stale row (server restart
+    ke baad) honestly finalize karo."""
+    from app.modules.agents import taskgraph
+
+    row = await db.get(TaskGraphRun, run_id)
+    if row is None or row.organization_id != ctx.org_id:
+        raise NotFound("Task graph run nahi mila.")
+    if row.status != "running":
+        raise Conflict(f"Run pehle se '{row.status}' hai — cancel nahi "
+                       "ho sakta.")
+    if taskgraph.request_cancel(run_id):
+        return {"status": "cancelling",
+                "note": "Executor ko signal mil gaya — baaki nodes "
+                        "cancel honge."}
+    row.status = "cancelled"
+    row.finished_at = datetime.now(timezone.utc)
+    await record_audit(
+        db, organization_id=ctx.org_id, action="agent.graph_cancel",
+        actor_user_id=ctx.user_id, entity="task_graph_run",
+        entity_id=run_id, detail={"stale": True},
+    )
+    await db.commit()
+    return {"status": "cancelled",
+            "note": "Koi live executor nahi mila (server restart?) — run "
+                    "marked cancelled."}

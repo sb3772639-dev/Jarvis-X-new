@@ -868,9 +868,13 @@ har feature real backend endpoint ya real external API call karta hai
 6. 🟡 **Workflow engine:** queue/retries/parallel branches nahi
    (sequential `run_workflow`); visual builder = form + raw JSON
    textarea, drag-drop canvas nahi.
-7. 🟡 **Self-healing (Part 24):** process watchdog / auto-rollback /
-   crash-recovery nahi (AI provider fallback + mic self-heal + graceful
-   scheduler shutdown hi hai).
+7. 🟡 **Self-healing (Part 24):** ab PARTIAL-advanced: process
+   watchdog (`infra/jarvis_watchdog.py` — backend health 3-strike
+   restart + voice.log heartbeat listener restart, 300s cooldown,
+   boot script §8) + sleep-resume recovery (`app/core/resume.py` —
+   wall-clock gap → DB pool dispose + Redis reset; listener WinError-64
+   ek retry) + AI provider fallback + mic self-heal. **Baqi:** task-
+   recovery-on-restart, auto-rollback.
 8. 🟡 **LinkedIn:** job fetch / auto-apply nahi (free official API nahi
    + platform ToS) — tracker + AI score + draft reply hi asli hai.
 9. 🟡 **YouTube:** analytics aur scheduled auto-video nahi (upload +
