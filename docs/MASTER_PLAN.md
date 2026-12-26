@@ -52,7 +52,7 @@
 | 25 | 24/7 background assistant | **PARTIAL** | Startup scripts, tray, scheduler, health checks. Honest: laptop off = off (documented) |
 | 26 | Security/permissions/privacy | **PASS** | JWT+MFA, RBAC, audit, injection guard, rate limit, encrypted creds, approval expiry, e-stop |
 | 27 | Error handling & recovery | **PARTIAL** | Structured errors + honest messages everywhere. **Gaps:** partial-execution reporting granularity, queue recovery |
-| 28 | Testing & E2E | **PARTIAL** | 461 backend tests + **25 frontend vitest tests** (2026-12-23) + build PASS + live voice/WhatsApp/graph runs + **Locust load baseline PASS** (2026-12-25). **Gap:** E2E UI tests |
+| 28 | Testing & E2E | **PARTIAL** | 465 backend tests + **25 frontend vitest tests** (2026-12-26) + build PASS + live voice/WhatsApp/graph runs + **Locust load baseline PASS** (2026-12-25). **Gap:** E2E UI tests |
 | 29 | Final documentation (10 docs) | **PASS** | All 8 named docs delivered (FINAL_REPORT, VOICE_SYSTEM, AGENT_SYSTEM, INTEGRATIONS, SECURITY, SETUP_GUIDE, TROUBLESHOOTING, TESTING) + FEATURE_INVENTORY, ARCHITECTURE, KEY_SETUP, USER_GUIDE, KNOWN_GAPS + dept docs — 24 total (2026-12-23) |
 | 30 | Definition of complete | **PASS** | Ye hi bar hai — har phase is par check hoga |
 | 31 | Execution instructions | **PASS** | Plan neeche; continuous execution jaari |
@@ -113,6 +113,22 @@ unavoidable decision.
   p50 1.1s + 40-user burst 72 reqs/0 fail/no 429; server direct probes
   54-231ms during burst — `infra/loadtest/README.md` (multi-machine
   capacity = NOT IMPLEMENTED, honest limitation documented).
+
+### Phase H — Company File Room: folders + Excel/CSV (2026-12-26) — COMPLETE
+- ✅ Folder tree CRUD: depth max 5, cycle guard, sibling-name unique,
+  path chars blocked; non-empty delete needs force=1 and **promotes
+  files to root — folder delete never destroys a file**.
+- ✅ Upload into folder + folder filter + rename/move files (PATCH).
+- ✅ Excel/CSV engine `app/services/sheets.py` (openpyxl): bounded
+  previews (5 sheets × 200 rows × 50 cols) stored on upload;
+  `GET /documents/{id}/preview` serves them; `.xls` honestly reports
+  "preview unavailable".
+- ✅ Workers-sheet export: `GET /hr/employees/export?format=xlsx|csv`
+  — real .xlsx (PK zip, reopens in openpyxl) / CSV with UTF-8 BOM.
+- ✅ Frontend: folder tree sidebar + breadcrumbs + per-card move
+  dropdown + sheet-preview modal + HR export buttons.
+- ✅ Proof: `tests/test_file_room.py` 4 tests PASS + live API script
+  7/7 + browser screenshots (folder nav + preview modal).
 
 Har phase ke baad: tests → commit → push → agla phase. Inventory
 (Feature/KNOWN_GAPS) update hoti rahegi.

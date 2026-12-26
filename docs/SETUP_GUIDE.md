@@ -314,7 +314,8 @@ cd backend
   limits) in `backend/tests/conftest.py` — a stray `backend/.env` cannot leak
   real cloud keys into tests (they blank `GEMINI_API_KEY` explicitly).
 - CI runs the same `pytest -q` on Python 3.12 (`.github/workflows/ci.yml`).
-- **Expected count: 461 passed.** ⚠️ *Unverified in this checkout* — no
+- **Expected count: 465 passed** (2026-12-26; was 461 before Phase H).
+  ⚠️ *Unverified in this checkout* — no
   `backend/.venv` exists here, so the suite could not be executed. For reference,
   this repo contains **450 `def test_` functions** across 38 test files (plus
   parametrized cases), and `docs/MASTER_PLAN.md` records **407 passed** as the

@@ -115,9 +115,10 @@ cd backend
 ```
 
 `backend/pytest.ini` sets `asyncio_mode = auto` and `testpaths = tests`.
-Expected result: **461 passed** — ⚠️ **UNVERIFIED in this checkout** (no
+Expected result: **465 passed** (2026-12-26 full-suite run; earlier
+checkpoints expected 461). ⚠️ **UNVERIFIED in this checkout** (no
 `backend/.venv` present, so the suite was not executed here; the repo contains
-450 `def test_` functions across 38 files, and `docs/MASTER_PLAN.md` records the
+454 `def test_` functions across 39 files, and `docs/MASTER_PLAN.md` records the
 2026-12-21 baseline as 407 passed). Trust your own run's summary line.
 
 If tests hang right after you added one: confirm you did not set `APP_ENV` or

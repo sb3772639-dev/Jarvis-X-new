@@ -61,7 +61,7 @@ Honesty notes:
 | Inventory | P | P | products, stock_movements | 6 `/inventory` | list_products | — | P (create-only) | 6 | PARTIAL | no store sync; FE edit thin |
 | Finance (invoices/quotations) | P | P | invoices, quotations | 8 `/finance` | financial_summary | — | P (create-only) | 6 | PARTIAL | no accounting/GL; FE edit thin |
 | HR (**no payroll anywhere**) | P | P | employees, attendance, leave, candidates | 13 `/hr` | hr_summary | — | P | 6 | PARTIAL | payroll = NOT IMPLEMENTED (grep 0 hits); FE edit thin |
-| Documents + meetings | P | P | documents, meeting_notes | 7 `/documents` | list/search_documents | local PDF/Office extract | P | 6 | PASS | scan = magic-byte only (no AV engine) |
+| Documents + meetings + **File Room** | P | P | documents, document_folders, meeting_notes | 13 `/documents` + export | list/search_documents | local PDF/Office extract + **openpyxl** (sheet preview/export) | P | 6 | PASS | scan = magic-byte only (no AV engine); previews bounded 5×200×50; folder delete promotes files to root |
 | Jobs tracker + AI score | P | P | job_tracker | 5 `/jobs` | draft_job_reply | LLM | P | 9 | PASS | no external job sources / auto-apply |
 | Billing / licenses / tickets | P | P | plans…ticket_replies | 15 `/billing` | — | **Stripe/JazzCash/Easypaisa absent** | P | 10 | BLOCKED | checkout `not_configured`; JazzCash/EasyPaisa = redirect+hash, no return verify |
 | Email (outbound) | — | P | outbox_messages | approval-gated only | send_email tool | **SMTP absent** | — | indirect | BLOCKED | saved as `not_sent_no_smtp` |

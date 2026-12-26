@@ -1,10 +1,10 @@
 # TESTING.md — How testing works in Jarvis X
 
-> **Date:** 2026-12-22
+> **Date:** 2026-12-26
 > **Status vocabulary (used everywhere):** PASS / FAIL / BLOCKED / NOT IMPLEMENTED / PARTIAL
 > **Scope:** backend pytest suite, frontend verification (Phase G pending), live/manual smoke.
 > Every number in this document was produced by grepping the repo or by a live
-> check performed on 2026-12-22. The full-suite result (461 passed) is the
+> check performed on 2026-12-26. The full-suite result (465 passed) is the
 > last recorded run, cited as evidence.
 
 ---
@@ -13,7 +13,7 @@
 
 | What | Command | Status |
 |---|---|---|
-| Backend full suite | `cd backend` → `.venv/Scripts/python.exe -m pytest -q` | PASS — 461 passed (2026-12-22, ~16 min, last recorded run) |
+| Backend full suite | `cd backend` → `.venv/Scripts/python.exe -m pytest -q` | PASS — 465 passed (2026-12-26, ~10 min, last recorded run) |
 | Single backend suite | `.venv/Scripts/python.exe -m pytest -q tests/test_taskgraph.py` | PASS |
 | Frontend build | `cd frontend` → `npm run build` | PASS — EXIT 0 (last recorded run) |
 | Frontend lint | `cd frontend` → `npx.cmd eslint` | PASS — 0 errors, 0 warnings (53-problem debt burned down 2026-12-23, Phase G) |
@@ -35,8 +35,8 @@ cd "C:\Users\ADMIN\Documents\Default Project\backend"
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-- Full suite: **461 passed** (last recorded run: 2026-12-22, `pytest -q`,
-  ~16 minutes). Cited as evidence; not re-run during this documentation pass.
+- Full suite: **465 passed** (last recorded run: 2026-12-26, `pytest -q`,
+  ~10 minutes — includes Phase H `test_file_room.py`).
 - One file: `.venv\Scripts\python.exe -m pytest -q tests/test_taskgraph.py`
 - `backend/pytest.ini` sets `asyncio_mode = auto`, `testpaths = tests`,
   `filterwarnings = ignore::DeprecationWarning`. Because of `auto` mode,
@@ -139,7 +139,8 @@ Counts are `def test_` / `async def test_` definitions per file.
 | 34 | test_whatsapp.py | 15 | Cloud API honest status, approval gate, routing, voice replies |
 | 35 | test_whatsapp_flow.py | 20 | Desktop WhatsApp flow (monkeypatched, no real window) |
 | 36 | test_ws.py | 9 | WebSocket hub isolation, auth, protocol |
-| | **Total** | **450 functions** | **+11 parametrized cases = 461 passed** |
+| 37 | test_file_room.py | 4 | File Room: folder CRUD/isolation, move, sheet previews, workers-sheet export (Phase H) |
+| | **Total** | **454 functions** | **+11 parametrized cases = 465 passed** |
 
 (`conftest.py` and `__init__.py` are not test files.)
 
@@ -327,7 +328,7 @@ backend `:8000` → 200, frontend `:3000` → 200, Ollama `:11434` → 200.
 
 | Area | Status | Evidence |
 |---|---|---|
-| Backend suite | **PASS** | 461 passed (2026-12-22, `pytest -q`, ~16 min); 36 files / 450 functions + 12-case parametrize = 461 |
+| Backend suite | **PASS** | 465 passed (2026-12-26, `pytest -q`, ~10 min); 37 files / 454 functions + 11 parametrized cases = 465 |
 | Test isolation & secret hygiene | **PASS** | `conftest.py`: file DB + NullPool, `APP_ENV=test`, secrets scrubbed, `GEMINI_API_KEY` emptied, rate limits raised |
 | Task-graph honesty | **PASS** | 29 tests + 2 live runs (completed parallel + honest timeout/skip) |
 | Self-recovery | **PASS** | 15 tests + live `jarvis.resume` log lines (2026-12-22) |
