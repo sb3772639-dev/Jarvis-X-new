@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import EmergencyStopActive, ValidationFailed
@@ -43,7 +43,8 @@ _CACHEABLE_TOOLS = frozenset({
     "company_overview", "list_tasks", "list_projects", "financial_summary",
     "list_invoices", "hr_summary", "list_employees", "crm_summary",
     "list_leads", "list_products", "list_tickets", "list_documents",
-    "search_documents", "audit_tail", "emergency_stop_status",
+    "search_documents", "list_folders", "read_document", "audit_tail",
+    "emergency_stop_status",
 })
 _REPLY_CACHE: dict[tuple, tuple[float, RunResult]] = {}
 _REPLY_CACHE_TTL = 60.0
@@ -149,8 +150,11 @@ SPECIALISTS: dict[str, AgentSpec] = {
         display_name="Document Agent",
         description="Documents, summaries and meeting notes.",
         system_prompt="You are a document assistant. Summarize faithfully without inventing content.",
-        triggers=("document", "file", "summary", "meeting", "note", "file kholo"),
-        tools=("search_documents", "list_documents"),
+        triggers=("document", "file", "summary", "meeting", "note",
+                  "file kholo", "file room", "folders",
+                  "xlsx", "csv", "xls", "pdf", "docx"),
+        tools=("search_documents", "list_documents", "list_folders",
+               "read_document"),
     ),
     "computer": AgentSpec(
         name="computer",
@@ -959,10 +963,103 @@ async def t_search_documents(ctx: ToolContext, query: str) -> list[dict]:
         select(Document).where(
             Document.organization_id == ctx.org_id,
             Document.deleted_at.is_(None),
-            (Document.name.ilike(like)) | (Document.extracted_text.ilike(like)),
+            (Document.name.ilike(like))
+            | (Document.extracted_text.ilike(like))
+            | (Document.sheet_data.ilike(like)),
         ).limit(10)
     )).all()
     return [{"id": d.id, "name": d.name, "category": d.category} for d in rows]
+
+
+@tool(
+    "list_folders",
+    "List the company file-room folder tree (what folders exist and where).",
+    _obj({}),
+)
+async def t_list_folders(ctx: ToolContext) -> list[dict]:
+    from app.models.documents import Document, DocumentFolder
+
+    folders = (await ctx.db.scalars(
+        select(DocumentFolder)
+        .where(DocumentFolder.organization_id == ctx.org_id)
+        .order_by(DocumentFolder.name)
+    )).all()
+    if not folders:
+        return []
+    # file counts per folder in one query
+    ids = [f.id for f in folders]
+    counts: dict[str, int] = {}
+    rows = await ctx.db.execute(
+        select(Document.folder_id, func.count())
+        .where(Document.organization_id == ctx.org_id,
+               Document.deleted_at.is_(None),
+               Document.folder_id.in_(ids))
+        .group_by(Document.folder_id)
+    )
+    for fid, n in rows.all():
+        counts[fid] = n
+    by_id = {f.id: f for f in folders}
+
+    def path_of(f) -> str:
+        parts = [f.name]
+        cur = f
+        depth = 0
+        while cur.parent_id and depth < 5:
+            cur = by_id.get(cur.parent_id)
+            if cur is None:
+                break
+            parts.insert(0, cur.name)
+            depth += 1
+        return " / ".join(parts)
+
+    return [{"id": f.id, "path": path_of(f), "parent_id": f.parent_id,
+             "file_count": counts.get(f.id, 0)} for f in folders]
+
+
+@tool(
+    "read_document",
+    "Read one document by id or name: sheet preview (Excel/CSV) or extracted text. "
+    "Use after search_documents / list_documents to see the actual content.",
+    _obj({"id": {"type": "string"}, "name": {"type": "string"}}, ["name"]),
+)
+async def t_read_document(ctx: ToolContext, name: str,
+                          id: str | None = None) -> dict:
+    import json as _json
+
+    from app.models.documents import Document
+
+    q = select(Document).where(
+        Document.organization_id == ctx.org_id,
+        Document.deleted_at.is_(None),
+    )
+    if id:
+        q = q.where(Document.id == id)
+    else:
+        q = q.where(Document.name.ilike(f"%{name}%"))
+    doc = await ctx.db.scalar(q.order_by(Document.created_at.desc()))
+    if doc is None:
+        return {"found": False, "hint": "No such document — try search_documents."}
+
+    out: dict = {"found": True, "id": doc.id, "name": doc.name,
+                 "category": doc.category, "scan_status": doc.scan_status}
+    if doc.sheet_data:
+        try:
+            parsed = _json.loads(doc.sheet_data)
+            sheet_list = (parsed.get("sheets", [])
+                          if isinstance(parsed, dict) else parsed)
+            out["sheets"] = sheet_list[:5]
+            out["kind"] = "sheet"
+        except (ValueError, TypeError):
+            out["kind"] = "unknown"
+    elif doc.extracted_text:
+        out["kind"] = "text"
+        out["text"] = doc.extracted_text[:4000]
+        if len(doc.extracted_text) > 4000:
+            out["truncated"] = True
+    else:
+        out["kind"] = "binary"
+        out["note"] = "No extractable text or sheet preview for this file."
+    return out
 
 
 @tool(
@@ -1550,6 +1647,28 @@ def heuristic_tool(goal: str, spec: AgentSpec) -> tuple[str, dict] | None:
     elif any(t in g for t in ("list files", "files dikhao", "folder dikhao",
                               "directory dikhao")):
         return "computer_control", {"action": "list_dir", "target": str(Path.home())}
+
+    # ---- File Room (Batch 2): browse company folders / read one file ----
+    # Placed BEFORE the generic document rule so "inventory.xlsx ka content"
+    # reads the file instead of just listing documents. Only fires when the
+    # specialist actually has the tool (unknown_tool would waste a step).
+    # Note: singular "folder dikhao" above still means the local directory.
+    if "read_document" in spec.tools:
+        # no spaces in the token: "…dikhao aur inventory.xlsx" must not
+        # become the filename (greedy prefix + spaces ate the sentence)
+        fm = re.search(r"\b([\w.-]+\.(?:xlsx|xls|csv|txt|pdf|docx))\b",
+                       goal, re.I)
+        if fm and any(t in g for t in (
+                "padh", "read", "content", "kya hai", "dikhao", "show",
+                "batao", "open", "khol", "search", "dhund", "andar")):
+            return "read_document", {"name": fm.group(1)}
+    if ("list_folders" in spec.tools
+            and any(t in g for t in ("folders", "file room", "fileroom"))
+            and any(t in g for t in (
+                "dikhao", "list", "show", "kaun", "kitne", "what",
+                "browse", "tree", "hain", "ka"))):
+        return "list_folders", {}
+
     rules: list[tuple[tuple[str, ...], str, dict]] = [
         (("trading", "mnq", "signal", "backtest", "paper trading",
           "drawdown"), "trading_status", {}),

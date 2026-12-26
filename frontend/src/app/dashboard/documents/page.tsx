@@ -91,12 +91,25 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
   const [category, setCategory] = useState("general");
   const [note, setNote] = useState("");
   const [current, setCurrent] = useState<string | null>(null); // null = root
+  const [q, setQ] = useState(""); // content search (name + text + sheet cells)
+  const [dq, setDq] = useState(""); // debounced
+  const [dragging, setDragging] = useState(false);
   const [preview, setPreview] = useState<{ name: string; data: SheetPreview } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  // debounce typing → one request per 400ms, not per keystroke
+  useEffect(() => {
+    const t = setTimeout(() => setDq(q.trim()), 400);
+    return () => clearTimeout(t);
+  }, [q]);
+
   const load = useCallback(async () => {
     try {
-      const qs = current ? `?folder_id=${current}` : "?folder_id=root";
+      const params = new URLSearchParams();
+      // content search looks across ALL folders; browsing is folder-scoped
+      if (dq) params.set("q", dq);
+      else params.set("folder_id", current ?? "root");
+      const qs = `?${params.toString()}`;
       const [data, fs] = await Promise.all([
         api<Doc[]>(`/documents${qs}`),
         api<Folder[]>("/documents/folders"),
@@ -109,7 +122,7 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
     } finally {
       setLoading(false);
     }
-  }, [current]);
+  }, [current, dq]);
 
   useEffect(() => {
     setTimeout(() => void load(), 0);
@@ -210,10 +223,7 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
     }
   }
 
-  async function upload(e: React.FormEvent) {
-    e.preventDefault();
-    const file = fileRef.current?.files?.[0];
-    if (!file) return;
+  async function doUpload(file: File) {
     setBusy(true);
     setNote("");
     try {
@@ -221,13 +231,16 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
       form.append("file", file);
       form.append("category", category);
       if (current) form.append("folder_id", current);
-      const res = await apiForm<{ id: string; scan_status: string; name: string }>(
-        "/documents",
-        form,
-      );
+      const res = await apiForm<{
+        id: string;
+        scan_status: string;
+        name: string;
+        auto_categorized?: boolean;
+      }>("/documents", form);
       setNote(
         res.scan_status === "clean"
-          ? `✅ "${res.name}" uploaded and scanned clean.`
+          ? `✅ "${res.name}" uploaded and scanned clean.` +
+            (res.auto_categorized ? ` Auto-filed as "${category}".` : "")
           : `⚠️ "${res.name}" uploaded with status: ${res.scan_status}.`,
       );
       if (fileRef.current) fileRef.current.value = "";
@@ -237,6 +250,21 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
     } finally {
       setBusy(false);
     }
+  }
+
+  async function upload(e: React.FormEvent) {
+    e.preventDefault();
+    const file = fileRef.current?.files?.[0];
+    if (!file) return;
+    await doUpload(file);
+  }
+
+  // drag & drop onto the upload card
+  function onDrop(e: React.DragEvent) {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file && !busy) void doUpload(file);
   }
 
   async function remove(id: string) {
@@ -260,7 +288,18 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
       />
 
       {canUpload && (
-        <Card className="mb-5">
+        <div
+          className={`mb-5 rounded-xl border transition-colors ${
+            dragging ? "border-zinc-400 bg-zinc-500/10" : "border-transparent"
+          }`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={onDrop}
+        >
+        <Card>
           <form onSubmit={upload} className="flex flex-wrap items-end gap-3">
             <div className="min-w-52 flex-1">
               <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-jx-muted">
@@ -298,11 +337,14 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
           </form>
           {note && <p className="mt-2 text-sm text-zinc-300">{note}</p>}
           <p className="mt-1 text-xs text-jx-muted">
-            {current
-              ? `Uploading into "${pathTo(current).at(-1)?.name ?? ""}"`
-              : "Uploading to Root — .xlsx/.csv get a sheet preview"}
+            {dragging
+              ? "📥 Drop to upload into here"
+              : current
+                ? `Uploading into "${pathTo(current).at(-1)?.name ?? ""}" — or drag & drop a file`
+                : "Uploading to Root — .xlsx/.csv get a sheet preview; drag & drop also works"}
           </p>
         </Card>
+        </div>
       )}
 
       {error && (
@@ -310,6 +352,31 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
           {error}
         </div>
       )}
+
+      {/* --------------------------------------- content search (Batch 1) */}
+      <div className="mb-4 flex items-center gap-2">
+        <input
+          type="search"
+          className="jx-input !w-72"
+          placeholder="Search inside files — name, text, sheet cells…"
+          aria-label="Search documents by content"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+        />
+        {q && (
+          <button
+            onClick={() => setQ("")}
+            className="text-xs text-jx-muted hover:text-white"
+          >
+            Clear
+          </button>
+        )}
+        {dq && (
+          <span className="text-xs text-jx-muted">
+            {docs.length} match(es) for “{dq}”
+          </span>
+        )}
+      </div>
 
       <div className="flex flex-col gap-4 md:flex-row">
         {/* ------------------------------------------------ folder tree */}

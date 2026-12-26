@@ -108,7 +108,13 @@ async def list_documents(
     if category:
         query = query.where(Document.category == category)
     if q:
-        query = query.where(Document.name.ilike(f"%{q}%"))
+        like = f"%{q}%"
+        # content search: name OR extracted text OR sheet preview cells
+        query = query.where(
+            (Document.name.ilike(like))
+            | (Document.extracted_text.ilike(like))
+            | (Document.sheet_data.ilike(like))
+        )
     if folder_id == "root":
         query = query.where(Document.folder_id.is_(None))
     elif folder_id:
@@ -171,6 +177,14 @@ async def upload_document(
 
     extracted = _extract_text(name, data)
 
+    # Auto-categorize: only when the user left the default "general".
+    auto_used = False
+    if category == "general":
+        guessed = _auto_category(name, extracted)
+        if guessed:
+            category = guessed
+            auto_used = True
+
     # Excel/CSV → bounded in-DB preview (File Room sheet viewer).
     sheet_json: str | None = None
     if ext in (".xlsx", ".xls", ".csv"):
@@ -195,7 +209,31 @@ async def upload_document(
     await db.commit()
     out = _doc_dict(doc)
     out["scan_reason"] = reason
+    out["auto_categorized"] = auto_used
     return out
+
+
+# Honest keyword heuristic — filename + first bit of extracted text.
+# No LLM call: upload must stay instant and offline. "general" stays
+# "general" when nothing matches (never invent a category).
+_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("invoice", ("invoice", "bill", "receipt", "invoice no", "invoiceno")),
+    ("contract", ("contract", "agreement", "terms of service", "sla",
+                  "memorandum", "moU")),
+    ("resume", ("resume", "cv", "curriculum vitae", "experience", "career")),
+    ("policy", ("policy", "handbook", "guidelines", "privacy policy")),
+    ("report", ("report", "quarterly", "annual report", "analysis",
+                "summary report")),
+)
+
+
+def _auto_category(name: str, text: str | None) -> str | None:
+    """Return a category only when keywords clearly match; else None."""
+    haystack = (name + " " + (text or "")[:4000]).lower()
+    for category, keys in _CATEGORY_RULES:
+        if any(k in haystack for k in keys):
+            return category
+    return None
 
 
 def _extract_text(name: str, data: bytes) -> str | None:
