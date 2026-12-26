@@ -43,6 +43,23 @@ type SheetPreview = {
   }[];
 };
 
+type FsEntry = {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number | null;
+  mtime: string | null;
+};
+
+type FsState = {
+  open: boolean;
+  path: string | null;
+  parent: string | null;
+  entries: FsEntry[];
+  loading: boolean;
+  picked: FsEntry | null;
+};
+
 type Meeting = {
   id: string;
   title: string;
@@ -94,6 +111,10 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
   const [q, setQ] = useState(""); // content search (name + text + sheet cells)
   const [dq, setDq] = useState(""); // debounced
   const [dragging, setDragging] = useState(false);
+  const [fsBrowser, setFsBrowser] = useState<FsState>({
+    open: false, path: null, parent: null, entries: [], loading: false,
+    picked: null,
+  });
   const [preview, setPreview] = useState<{ name: string; data: SheetPreview } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -267,6 +288,62 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
     if (file && !busy) void doUpload(file);
   }
 
+  // ---- host file browser: native "Choose File" dialog is blocked in the
+  // embedded webview, so Jarvis browses this machine's disk server-side.
+  async function fsOpen(path: string | null) {
+    setFsBrowser((s) => ({ ...s, open: true, loading: true, picked: null }));
+    try {
+      const qs = path ? `?path=${encodeURIComponent(path)}` : "";
+      const data = await api<{
+        path: string | null;
+        parent: string | null;
+        entries: FsEntry[];
+      }>(`/documents/fs/list${qs}`);
+      setFsBrowser((s) => ({
+        ...s,
+        path: data.path,
+        parent: data.parent,
+        entries: Array.isArray(data.entries) ? data.entries : [],
+        loading: false,
+      }));
+    } catch (err) {
+      setFsBrowser((s) => ({ ...s, loading: false }));
+      setError(err instanceof ApiError ? err.message : "Cannot read that folder");
+    }
+  }
+
+  function fsClose() {
+    setFsBrowser((s) => ({ ...s, open: false, picked: null }));
+  }
+
+  async function fsIngest() {
+    const picked = fsBrowser.picked;
+    if (!picked) return;
+    setBusy(true);
+    setNote("");
+    try {
+      const res = await api<{
+        name: string;
+        scan_status: string;
+        auto_categorized?: boolean;
+      }>("/documents/fs/ingest", {
+        method: "POST",
+        json: { path: picked.path, category, folder_id: current },
+      });
+      setNote(
+        res.scan_status === "clean"
+          ? `✅ "${res.name}" taken from this computer and scanned clean.`
+          : `⚠️ "${res.name}" taken from this computer — status: ${res.scan_status}.`,
+      );
+      fsClose();
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not take that file");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function remove(id: string) {
     if (!confirm("Delete this document?")) return;
     try {
@@ -334,14 +411,22 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
             <Button type="submit" disabled={busy}>
               {busy ? "Scanning…" : "Upload & scan"}
             </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => void fsOpen(null)}
+              title="Pick a file from this computer's folders (works where the native dialog is blocked)"
+            >
+              🖥 Browse computer
+            </Button>
           </form>
           {note && <p className="mt-2 text-sm text-zinc-300">{note}</p>}
           <p className="mt-1 text-xs text-jx-muted">
             {dragging
               ? "📥 Drop to upload into here"
               : current
-                ? `Uploading into "${pathTo(current).at(-1)?.name ?? ""}" — or drag & drop a file`
-                : "Uploading to Root — .xlsx/.csv get a sheet preview; drag & drop also works"}
+                ? `Uploading into "${pathTo(current).at(-1)?.name ?? ""}" — drag & drop or 🖥 Browse computer`
+                : "Uploading to Root — .xlsx/.csv get a sheet preview; drag & drop or 🖥 Browse computer (no native dialog needed)"}
           </p>
         </Card>
         </div>
@@ -619,6 +704,135 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
                 )}
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* ------------------------------------- host file browser (no native dialog) */}
+      {fsBrowser.open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={fsClose}
+          role="dialog"
+          aria-label="Browse this computer"
+        >
+          <div
+            className="flex max-h-[80vh] w-full max-w-3xl flex-col rounded-xl border border-zinc-600 bg-zinc-900 p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="font-semibold text-white">
+                🖥 Browse this computer
+              </div>
+              <Button variant="ghost" onClick={fsClose}>
+                Close
+              </Button>
+            </div>
+
+            {/* navigation bar */}
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <Button
+                variant="ghost"
+                onClick={() => void fsOpen(null)}
+                disabled={fsBrowser.loading}
+              >
+                🏠 Home
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => void fsOpen(fsBrowser.parent)}
+                disabled={!fsBrowser.parent || fsBrowser.loading}
+              >
+                ↑ Up
+              </Button>
+              <input
+                className="jx-input min-w-0 flex-1 !py-1 !text-xs"
+                aria-label="Folder path"
+                value={fsBrowser.path ?? ""}
+                placeholder="Type a folder path and press Enter"
+                onChange={(e) =>
+                  setFsBrowser((s) => ({ ...s, path: e.target.value || null }))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && fsBrowser.path) {
+                    void fsOpen(fsBrowser.path);
+                  }
+                }}
+              />
+              <Button
+                variant="ghost"
+                onClick={() => fsBrowser.path && void fsOpen(fsBrowser.path)}
+                disabled={fsBrowser.loading}
+              >
+                Go
+              </Button>
+            </div>
+
+            {/* entries */}
+            <div className="min-h-40 flex-1 overflow-y-auto rounded-lg border border-zinc-700">
+              {fsBrowser.loading ? (
+                <Spinner label="Listing folder" />
+              ) : fsBrowser.entries.length === 0 ? (
+                <p className="p-4 text-sm text-jx-muted">
+                  Empty folder (or no access).
+                </p>
+              ) : (
+                <ul>
+                  {fsBrowser.entries.map((e) => (
+                    <li key={e.path}>
+                      <button
+                        onClick={() =>
+                          e.is_dir
+                            ? void fsOpen(e.path)
+                            : setFsBrowser((s) => ({ ...s, picked: e }))
+                        }
+                        className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm ${
+                          fsBrowser.picked?.path === e.path
+                            ? "bg-zinc-500/40 text-white"
+                            : "text-zinc-300 hover:bg-zinc-500/15 hover:text-white"
+                        }`}
+                        title={e.path}
+                      >
+                        <span className="shrink-0">
+                          {e.is_dir ? "📁" : "📄"}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{e.name}</span>
+                        {!e.is_dir && e.size !== null && (
+                          <span className="shrink-0 text-xs text-jx-muted">
+                            {fmtBytes(e.size)}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {/* action bar */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-jx-muted">
+                {fsBrowser.picked
+                  ? `Selected: ${fsBrowser.picked.name} — Jarvis copies it into the File Room (same security scan).`
+                  : "Click a folder to open it, click a file to select it."}
+              </span>
+              <div className="flex gap-2">
+                {fsBrowser.picked && (
+                  <Button
+                    variant="ghost"
+                    onClick={() => setFsBrowser((s) => ({ ...s, picked: null }))}
+                  >
+                    Clear
+                  </Button>
+                )}
+                <Button
+                  onClick={() => void fsIngest()}
+                  disabled={!fsBrowser.picked || busy}
+                >
+                  {busy ? "Scanning…" : "⬇ Take into File Room"}
+                </Button>
+              </div>
+            </div>
           </div>
         </div>
       )}

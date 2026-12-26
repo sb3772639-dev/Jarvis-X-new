@@ -132,18 +132,45 @@ async def upload_document(
     folder_id: str | None = Form(default=None),
 ) -> dict:
     name = file.filename or "unnamed"
+    # gate BEFORE reading the body (blocked types never touch memory)
+    if Path(name).suffix.lower() not in ALLOWED_EXT:
+        raise AppError(
+            415,
+            f"File type '{Path(name).suffix.lower() or 'unknown'}' is not "
+            f"allowed. Allowed: {', '.join(sorted(ALLOWED_EXT))}",
+            type_="file-blocked", title="File Blocked",
+        )
+    data = await file.read()
+    return await _ingest_bytes(
+        ctx, db, name=name, data=data, mime_type=file.content_type,
+        category=category, folder_id=folder_id,
+    )
+
+
+async def _ingest_bytes(
+    ctx: CurrentUser,
+    db,
+    *,
+    name: str,
+    data: bytes,
+    mime_type: str | None,
+    category: str,
+    folder_id: str | None,
+    audit_action: str = "doc.upload",
+    extra_detail: dict | None = None,
+) -> dict:
+    """Shared ingest pipeline: ext gate → size gate → folder check →
+    security scan → store → extract/sheet/auto-category → audit.
+    Used by both the browser upload and the host-file-browser ingest."""
     ext = Path(name).suffix.lower()
     if ext not in ALLOWED_EXT:
-        from app.core.errors import AppError as _AppError
-
-        raise _AppError(
+        raise AppError(
             415,
             f"File type '{ext or 'unknown'}' is not allowed. "
             f"Allowed: {', '.join(sorted(ALLOWED_EXT))}",
             type_="file-blocked", title="File Blocked",
         )
 
-    data = await file.read()
     if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
         raise AppError(413, f"File exceeds {MAX_UPLOAD_MB} MB limit.")
 
@@ -160,7 +187,7 @@ async def upload_document(
     scan_status, reason = _scan_file(name, data)
     if scan_status == "blocked":
         await record_audit(
-            db, organization_id=ctx.org_id, action="doc.upload.blocked",
+            db, organization_id=ctx.org_id, action=f"{audit_action}.blocked",
             actor_user_id=ctx.user_id, entity="document",
             detail={"name": name, "reason": reason},
         )
@@ -194,23 +221,158 @@ async def upload_document(
 
     doc = Document(
         id=doc_id, organization_id=ctx.org_id, name=name,
-        storage_path=str(org_dir / stored_name), mime_type=file.content_type,
+        storage_path=str(org_dir / stored_name), mime_type=mime_type,
         size_bytes=len(data), category=category, checksum_sha256=digest,
         scan_status=scan_status, extracted_text=extracted,
         folder_id=folder_id, sheet_data=sheet_json,
         tags="[]", uploaded_by=ctx.user_id, created_at=datetime.now(timezone.utc),
     )
     db.add(doc)
+    detail = {"name": name, "size": len(data), "scan": scan_status}
+    if extra_detail:
+        detail.update(extra_detail)
     await record_audit(
-        db, organization_id=ctx.org_id, action="doc.upload",
+        db, organization_id=ctx.org_id, action=audit_action,
         actor_user_id=ctx.user_id, entity="document", entity_id=doc_id,
-        detail={"name": name, "size": len(data), "scan": scan_status},
+        detail=detail,
     )
     await db.commit()
     out = _doc_dict(doc)
     out["scan_reason"] = reason
     out["auto_categorized"] = auto_used
     return out
+
+
+# ---------------------------------------------------- host file browser
+# The embedded webview blocks the native file dialog ("Choose File" does
+# nothing there), so Jarvis browses THIS machine's disk server-side and
+# ingests the picked file through the exact same scan/store pipeline.
+class FsIngest(BaseModel):
+    path: str
+    category: str = "general"
+    folder_id: str | None = None
+
+
+FS_LIST_LIMIT = 500
+
+
+@router.get("/fs/list")
+async def fs_list(
+    ctx: ManageDep, db: DbSession, path: str | None = None,
+) -> dict:
+    """Browse the host machine's folders (doc.manage + audited)."""
+    quick: list[dict] = []
+
+    def entry(p: Path, label: str | None = None) -> dict:
+        return {
+            "name": label or p.name or str(p),
+            "path": str(p),
+            "is_dir": p.is_dir(),
+            "size": None,
+            "mtime": None,
+        }
+
+    if not path:
+        # Drives + quick-access shortcuts (no path = picker home screen).
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = Path(f"{letter}:\\")
+            try:
+                if drive.exists():
+                    quick.append(entry(drive, f"{letter}:\\"))
+            except OSError:
+                continue
+        home = Path.home()
+        for label, p in (
+            ("🏠 Home", home),
+            ("🖥 Desktop", home / "Desktop"),
+            ("📄 Documents", home / "Documents"),
+            ("⬇ Downloads", home / "Downloads"),
+        ):
+            try:
+                if p.is_dir() and not any(q["path"] == str(p) for q in quick):
+                    quick.append(entry(p, label))
+            except OSError:
+                continue
+        await record_audit(
+            db, organization_id=ctx.org_id, action="doc.fs.list",
+            actor_user_id=ctx.user_id, entity="filesystem",
+            detail={"scope": "home"},
+        )
+        await db.commit()
+        return {"path": None, "parent": None, "entries": quick,
+                "truncated": False}
+
+    target = Path(path).expanduser()
+    try:
+        if not target.exists():
+            raise NotFound("Folder not found on this machine.")
+        if not target.is_dir():
+            raise ValidationFailed("Not a folder.")
+        children = sorted(
+            target.iterdir(),
+            key=lambda p: (not p.is_dir(), p.name.lower()),
+        )
+    except PermissionError:
+        raise AppError(403, "Folder not readable (permission denied).")
+    except OSError as exc:
+        raise AppError(403, f"Cannot read folder: {exc}")
+
+    entries: list[dict] = []
+    truncated = False
+    for child in children:
+        if len(entries) >= FS_LIST_LIMIT:
+            truncated = True
+            break
+        try:
+            st = child.stat()
+            entries.append({
+                "name": child.name,
+                "path": str(child),
+                "is_dir": child.is_dir(),
+                "size": None if child.is_dir() else st.st_size,
+                "mtime": datetime.fromtimestamp(
+                    st.st_mtime, tz=timezone.utc).isoformat(),
+            })
+        except OSError:
+            continue  # vanished/locked entry — skip, never fail the listing
+
+    parent = str(target.parent) if target.parent != target else None
+    await record_audit(
+        db, organization_id=ctx.org_id, action="doc.fs.list",
+        actor_user_id=ctx.user_id, entity="filesystem",
+        detail={"path": str(target), "entries": len(entries)},
+    )
+    await db.commit()
+    return {"path": str(target), "parent": parent, "entries": entries,
+            "truncated": truncated}
+
+
+@router.post("/fs/ingest", status_code=201)
+async def fs_ingest(ctx: ManageDep, db: DbSession, body: FsIngest) -> dict:
+    """Copy a file from this machine into the File Room (same scan rules)."""
+    import mimetypes
+
+    p = Path(body.path).expanduser()
+    try:
+        if not p.is_file():
+            raise NotFound("File not found on this machine.")
+        size = p.stat().st_size
+    except OSError:
+        raise NotFound("File not found on this machine.")
+    if size > MAX_UPLOAD_MB * 1024 * 1024:
+        raise AppError(413, f"File exceeds {MAX_UPLOAD_MB} MB limit.")
+    try:
+        data = p.read_bytes()
+    except OSError as exc:
+        raise AppError(403, f"Cannot read file: {exc}")
+
+    return await _ingest_bytes(
+        ctx, db, name=p.name, data=data,
+        mime_type=mimetypes.guess_type(p.name)[0],
+        category=body.category, folder_id=body.folder_id,
+        audit_action="doc.fs.ingest",
+        extra_detail={"source_path": str(p)},
+    )
 
 
 # Honest keyword heuristic — filename + first bit of extracted text.
