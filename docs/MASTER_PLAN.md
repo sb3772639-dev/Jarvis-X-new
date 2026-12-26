@@ -52,7 +52,7 @@
 | 25 | 24/7 background assistant | **PARTIAL** | Startup scripts, tray, scheduler, health checks. Honest: laptop off = off (documented) |
 | 26 | Security/permissions/privacy | **PASS** | JWT+MFA, RBAC, audit, injection guard, rate limit, encrypted creds, approval expiry, e-stop |
 | 27 | Error handling & recovery | **PARTIAL** | Structured errors + honest messages everywhere. **Gaps:** partial-execution reporting granularity, queue recovery |
-| 28 | Testing & E2E | **PARTIAL** | 465 backend tests + **25 frontend vitest tests** (2026-12-26) + build PASS + live voice/WhatsApp/graph runs + **Locust load baseline PASS** (2026-12-25). **Gap:** E2E UI tests |
+| 28 | Testing & E2E | **PARTIAL** | 469 backend tests + **25 frontend vitest tests** (2026-12-26) + build PASS + live voice/WhatsApp/graph runs + **Locust load baseline PASS** (2026-12-25). **Gap:** E2E UI tests |
 | 29 | Final documentation (10 docs) | **PASS** | All 8 named docs delivered (FINAL_REPORT, VOICE_SYSTEM, AGENT_SYSTEM, INTEGRATIONS, SECURITY, SETUP_GUIDE, TROUBLESHOOTING, TESTING) + FEATURE_INVENTORY, ARCHITECTURE, KEY_SETUP, USER_GUIDE, KNOWN_GAPS + dept docs — 24 total (2026-12-23) |
 | 30 | Definition of complete | **PASS** | Ye hi bar hai — har phase is par check hoga |
 | 31 | Execution instructions | **PASS** | Plan neeche; continuous execution jaari |
@@ -129,6 +129,30 @@ unavoidable decision.
   dropdown + sheet-preview modal + HR export buttons.
 - ✅ Proof: `tests/test_file_room.py` 4 tests PASS + live API script
   7/7 + browser screenshots (folder nav + preview modal).
+
+### Phase H2 — File Room power batch (Batch 1-4, 2026-12-26) — COMPLETE
+- ✅ **Batch 1 content search**: `GET /documents?q=` now matches name +
+  extracted text + **sheet cells** (JSON preview), global across folders;
+  UI search box with 400ms debounce. Live proof: query for a cell value
+  inside an .xlsx returned exactly that file.
+- ✅ **Batch 2 AI agent file tools**: `list_folders` (tree paths + file
+  counts) + `read_document` (sheet rows or extracted text) registered for
+  the document specialist; heuristic rules route "folders dikhao" and
+  "<file>.xlsx ka content" locally (no LLM round-trip); routing sends
+  file-extension goals to the document specialist (fixes "inventory"
+  tripping stock triggers). Live proof: agent answered folder name +
+  count in 4.2s, and read "Widget / zz-sheet-token-5151" out of the
+  spreadsheet in 9.0s.
+- ✅ **Batch 3 drag & drop**: drop a file anywhere on the upload card →
+  same scan/upload path. Live browser proof: dropped .txt →
+  "uploaded and scanned clean".
+- ✅ **Batch 4 auto-categorize**: honest keyword heuristic (invoice/
+  contract/resume/policy/report) on filename + extracted text, only when
+  the user left category=general; explicit choice never overridden;
+  response flags `auto_categorized`. Live proof: INVOICE text →
+  category=invoice, auto=true.
+- ✅ Tests: `test_file_room.py` grew 4 → 8 (content search, auto-cat,
+  agent tools end-to-end, heuristic + routing units).
 
 Har phase ke baad: tests → commit → push → agla phase. Inventory
 (Feature/KNOWN_GAPS) update hoti rahegi.
