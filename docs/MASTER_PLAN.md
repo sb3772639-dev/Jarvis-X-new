@@ -52,7 +52,7 @@
 | 25 | 24/7 background assistant | **PARTIAL** | Startup scripts, tray, scheduler, health checks. Honest: laptop off = off (documented) |
 | 26 | Security/permissions/privacy | **PASS** | JWT+MFA, RBAC, audit, injection guard, rate limit, encrypted creds, approval expiry, e-stop |
 | 27 | Error handling & recovery | **PARTIAL** | Structured errors + honest messages everywhere. **Gaps:** partial-execution reporting granularity, queue recovery |
-| 28 | Testing & E2E | **PARTIAL** | 461 backend tests + **25 frontend vitest tests** (2026-12-23) + build PASS + live voice/WhatsApp/graph runs. **Gaps:** load tests, E2E UI tests |
+| 28 | Testing & E2E | **PARTIAL** | 461 backend tests + **25 frontend vitest tests** (2026-12-23) + build PASS + live voice/WhatsApp/graph runs + **Locust load baseline PASS** (2026-12-25). **Gap:** E2E UI tests |
 | 29 | Final documentation (10 docs) | **PASS** | All 8 named docs delivered (FINAL_REPORT, VOICE_SYSTEM, AGENT_SYSTEM, INTEGRATIONS, SECURITY, SETUP_GUIDE, TROUBLESHOOTING, TESTING) + FEATURE_INVENTORY, ARCHITECTURE, KEY_SETUP, USER_GUIDE, KNOWN_GAPS + dept docs — 24 total (2026-12-23) |
 | 30 | Definition of complete | **PASS** | Ye hi bar hai — har phase is par check hoga |
 | 31 | Execution instructions | **PASS** | Plan neeche; continuous execution jaari |
@@ -106,10 +106,13 @@ unavoidable decision.
   (FINAL_REPORT, VOICE_SYSTEM, AGENT_SYSTEM, INTEGRATIONS, SECURITY,
   SETUP_GUIDE, TROUBLESHOOTING, TESTING).
 
-### Phase G — Frontend tests + load baseline (§28) — IN PROGRESS
+### Phase G — Frontend tests + load baseline (§28) — COMPLETE
 - ✅ Vitest install + 25 component/unit tests (2026-12-23)
 - ✅ Lint cleanup: 53 problems → 0 errors / 0 warnings (2026-12-23)
-- ⏳ Locust/k6 basic baseline.
+- ✅ Locust load baseline (2026-12-25): light 5-user 63 reqs/0 fail
+  p50 1.1s + 40-user burst 72 reqs/0 fail/no 429; server direct probes
+  54-231ms during burst — `infra/loadtest/README.md` (multi-machine
+  capacity = NOT IMPLEMENTED, honest limitation documented).
 
 Har phase ke baad: tests → commit → push → agla phase. Inventory
 (Feature/KNOWN_GAPS) update hoti rahegi.

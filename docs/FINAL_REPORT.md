@@ -25,7 +25,7 @@ Work proceeded in explicit phases (plan of record: `docs/MASTER_PLAN.md` §2):
 | **D** | Self-recovery (spec §15): resume watcher, listener transient retry, process watchdog | DONE — commit `96db3b5`, tests 15/15 |
 | **E** | Task graphs / orchestration depth (spec §10/§11): parallel levels, per-node timeout/retry, honest skip/cancel/e-stop, dashboard panel | DONE — commit `770aadb`, tests 29 collected |
 | **F** | Documentation completion (spec §29) | DONE — all 8 named docs delivered (`TESTING`, `FINAL_REPORT`, `VOICE_SYSTEM`, `AGENT_SYSTEM`, `INTEGRATIONS`, `SECURITY`, `SETUP_GUIDE`, `TROUBLESHOOTING`) |
-| **G** | Frontend tests (vitest), lint cleanup (53), load baseline | IN PROGRESS — vitest **25 unit tests PASS** + lint **0/0** (2026-12-23); load baseline still pending |
+| **G** | Frontend tests (vitest), lint cleanup (53), load baseline | **COMPLETE** — vitest **25 unit tests PASS** + lint **0/0** (2026-12-23) + Locust load baseline **PASS** (2026-12-25, `infra/loadtest/README.md`) |
 
 ### 1.2 Git checkpoint discipline
 
@@ -98,7 +98,7 @@ a status change. Totals: **11 PASS, 20 PARTIAL, 0 FAIL.**
 | 14 | Memory & personal context | **PASS** | Memory page (inspect/correct/delete, per-user), chat persistence, no secrets in memory |
 | 15 | Health + self-recovery | **PARTIAL** | Health page (15s probes, hardware), mic self-heal, AI provider chain fallback, resume detector (wall-clock gap → DB pool + Redis reset), listener WinError-64 retry, process watchdog (backend+listener, cooldown, boot script §8) — `test_self_recovery.py` **15/15**. **Gap:** task-recovery-on-restart |
 | 27 | Error handling & recovery | **PARTIAL** | Structured errors + honest messages everywhere. **Gaps:** partial-execution reporting granularity, queue recovery |
-| 28 | Testing & E2E | **PARTIAL** | 407 backend tests at audit¹ + build PASS + live voice/WhatsApp runs. **Gaps:** frontend unit tests (0 — vitest not installed)⁴, load tests, E2E UI tests |
+| 28 | Testing & E2E | **PARTIAL** | 407 backend tests at audit¹ + build PASS + live voice/WhatsApp runs + Locust load baseline⁵. **Gaps:** frontend unit tests (0 — vitest not installed)⁴, E2E UI tests |
 
 ### 3.3 Voice, desktop & local automation (§6, §7, §8)
 
@@ -151,8 +151,13 @@ first, then `VOICE_SYSTEM.md`, `AGENT_SYSTEM.md`, `INTEGRATIONS.md`,
 verified present with line counts on 2026-12-23).
 
 ⁴ Updated 2026-12-23 (Phase G): vitest 5.1.2 installed — **25 tests in 2
-files PASS**; frontend lint burned down 53 → **0/0**. Load tests + E2E UI
+files PASS**; frontend lint burned down 53 → **0/0**. Updated 2026-12-25:
+Locust **load baseline PASS** (`infra/loadtest/README.md`). E2E UI
 tests remain NOT IMPLEMENTED.
+
+⁵ Load baseline 2026-12-25: light 5-user run 63 reqs/0 fail (p50 1.1 s)
++ 40-user burst 72 reqs/0 fail/no 429; direct probes during burst
+54–231 ms — server fast, locust p50 mostly generator-side (single box).
 
 ---
 

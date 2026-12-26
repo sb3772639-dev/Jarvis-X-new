@@ -168,7 +168,7 @@ Support · Document · Computer-Control · Security-Monitoring
 - [x] CSP + security headers (frontend middleware)
 - [x] `.env` git-ignored; `.env.example` committed
 - [ ] Penetration test (Phase 12)
-- [ ] Load test (only then claim scalability)
+- [x] Load test — basic Locust baseline PASS (2026-12-25, `infra/loadtest/README.md`); scalability claim still needs multi-machine capacity run
 
 ---
 
@@ -196,7 +196,7 @@ Support · Document · Computer-Control · Security-Monitoring
 
 ---
 
-## 11. Scaling Roadmap (not yet proven — load tests pending)
+## 11. Scaling Roadmap (basic load baseline done 2026-12-25 — capacity not yet proven)
 
 1. Stateless API → horizontal replicas behind LB (sticky WS via Redis pub/sub).
 2. Postgres connection pooling (PgBouncer) + read replicas.

@@ -1,0 +1,5 @@
+# transient load-test artifacts — only main runs (README-documented) are committed
+__pycache__/
+*.log
+*_stats_history.csv
+burst_diag*

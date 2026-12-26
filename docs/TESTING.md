@@ -18,7 +18,7 @@
 | Frontend build | `cd frontend` → `npm run build` | PASS — EXIT 0 (last recorded run) |
 | Frontend lint | `cd frontend` → `npx.cmd eslint` | PASS — 0 errors, 0 warnings (53-problem debt burned down 2026-12-23, Phase G) |
 | Frontend unit tests | `cd frontend` → `npm.cmd test` | PASS — 25 passed in 2 files (vitest 5.1.2 + Testing Library, 2026-12-23) |
-| Load tests | — | NOT IMPLEMENTED (Phase G baseline planned) |
+| Load tests | Locust 2.48.0 basic baseline | PASS — 5-user light (63 reqs, 0 fail, p50 1.1s) + 40-user burst (72 reqs, 0 fail, no 429); server direct probes 54-231ms during burst; results `infra/loadtest/README.md` (2026-12-25). Multi-machine capacity = NOT IMPLEMENTED |
 | E2E browser automation | — | NOT IMPLEMENTED |
 
 Platform note: this is a **Windows** dev machine. All commands below are the

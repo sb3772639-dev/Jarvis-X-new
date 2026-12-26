@@ -224,14 +224,24 @@ gaya. Urdu text dikh jata hai, lekin layout left-to-right hi rahega.
 
 ---
 
-## 13. 🔴 Load/performance testing nahi hui
+## 13. 🟡 Load/performance testing — basic baseline ho gaya, capacity proof pending
 
-**Kya hai:** 79 automated tests (isolation, RBAC, MFA, billing honesty,
-injection guard, rate-limit, scheduler, desktop actions) pass hote hain.
+**Kya hai:** Locust 2.48.0 (`infra/loadtest/locustfile.py`) se **basic
+read-only load baseline PASS** (2026-12-25, results:
+`infra/loadtest/README.md`):
 
-**Kya nahi hai:** **koi load test nahi** (Locust/k6), **koi benchmark nahi**.
-Isliye "kitne users handle honge" ka koi measured jawab nahi hai —
-**andaza nahi lagaya jayega**.
+- Light run (5 users, 60 s): **63 reqs, 0 fail**, p50 1.1 s / p95 5.3 s.
+- Burst (40 users, 45 s): **72 reqs, 0 fail**, no 429/crash — 120 req/min
+  limiter kabhi hit nahi hui (max ~1.6 req/s).
+- Cross-check: burst ke dauran direct `/auth/me` probes **54-231 ms** —
+  server-side latency low rehti hai; locust ki p50 16 s mostly
+  **generator-side queueing** hai (same 1.7 GB-free machine par).
+
+**Kya nahi hai:** **true capacity proof nahi** — server aur load
+generator **ek hi box** par hain, isliye throughput numbers
+generator-bound hain. Alag machine se run karke sustained multi-user
+capacity, write-path (login/job submit) load, aur heavy endpoints
+(graph run, video, TTS) ka load test **NOT IMPLEMENTED**.
 
 ---
 
@@ -879,8 +889,10 @@ har feature real backend endpoint ya real external API call karta hai
    + platform ToS) — tracker + AI score + draft reply hi asli hai.
 9. 🟡 **YouTube:** analytics aur scheduled auto-video nahi (upload +
    OAuth + pipeline complete hain).
-10. 🔴 **Docker build / CI run / load testing / PostgreSQL apply** —
-    #7, #8, #11, #13 me pehle se documented, abhi bhi pending.
+10. 🔴 **Docker build / CI run / PostgreSQL apply** —
+    #7, #8, #11 me pehle se documented, abhi bhi pending.
+    Load testing = basic Locust baseline **ho chuka** (2026-12-25, #13);
+    multi-machine capacity proof pending.
 
 
 ## 36. 🟡 Part 1 (2026-12-20) — Phase 2 voice overhaul + Phase 3 YouTube/WhatsApp (naya)
