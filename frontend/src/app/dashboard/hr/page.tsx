@@ -76,20 +76,49 @@ function EmployeesTab({ canManage }: { canManage: boolean }) {
     { key: "status", header: "Status", render: (r) => <Badge status={r.status} />},
   ];
 
+  async function download(format: "xlsx" | "csv") {
+    try {
+      const { tokens } = await import("@/lib/api");
+      const base = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
+      const res = await fetch(`${base}/hr/employees/export?format=${format}`, {
+        headers: { Authorization: `Bearer ${tokens.access ?? ""}` },
+      });
+      if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `employees.${format}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (ex) {
+      alert(ex instanceof Error ? ex.message : "Export failed");
+    }
+  }
+
   return (
-    <DataTable<Employee>
-      title="Employees"
-      subtitle="Company roster with status and designations"
-      endpoint="/hr/employees"
-      columns={columns}
-      searchField="full_name"
-      statusField="status"
-      statuses={["active", "probation", "on_leave", "terminated"]}
-      canCreate={canManage}
-      createLabel="+ Add employee"
-      emptyTitle="No employees yet"
-      emptyHint="Add your team members to start tracking leave and attendance."
-      createForm={
+    <div>
+      <div className="mb-3 flex flex-wrap justify-end gap-2">
+        <Button variant="ghost" onClick={() => void download("xlsx")}>
+          ⬇ Export Excel (.xlsx)
+        </Button>
+        <Button variant="ghost" onClick={() => void download("csv")}>
+          ⬇ Export CSV
+        </Button>
+      </div>
+      <DataTable<Employee>
+        title="Employees"
+        subtitle="Company roster with status and designations — export as a workers sheet"
+        endpoint="/hr/employees"
+        columns={columns}
+        searchField="full_name"
+        statusField="status"
+        statuses={["active", "probation", "on_leave", "terminated"]}
+        canCreate={canManage}
+        createLabel="+ Add employee"
+        emptyTitle="No employees yet"
+        emptyHint="Add your team members to start tracking leave and attendance."
+        createForm={
         <form
           className="space-y-4"
           onSubmit={async (e) => {
@@ -116,7 +145,8 @@ function EmployeesTab({ canManage }: { canManage: boolean }) {
           </div>
         </form>
       }
-    />
+      />
+    </div>
   );
 }
 

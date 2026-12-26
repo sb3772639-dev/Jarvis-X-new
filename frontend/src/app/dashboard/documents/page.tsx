@@ -25,7 +25,22 @@ type Doc = {
   scan_status: string;
   summary: string | null;
   has_text: boolean;
+  folder_id: string | null;
+  has_sheet: boolean;
   created_at: string | null;
+};
+
+type Folder = {
+  id: string;
+  name: string;
+  parent_id: string | null;
+};
+
+type SheetPreview = {
+  sheets: {
+    name: string;
+    rows: (string | number | boolean | null)[][];
+  }[];
 };
 
 type Meeting = {
@@ -69,28 +84,131 @@ export default function DocumentsPage() {
 /* ------------------------------------------------------------------ files */
 function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boolean }) {
   const [docs, setDocs] = useState<Doc[]>([]);
+  const [folders, setFolders] = useState<Folder[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [category, setCategory] = useState("general");
   const [note, setNote] = useState("");
+  const [current, setCurrent] = useState<string | null>(null); // null = root
+  const [preview, setPreview] = useState<{ name: string; data: SheetPreview } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     try {
-      const data = await api<Doc[]>("/documents");
+      const qs = current ? `?folder_id=${current}` : "?folder_id=root";
+      const [data, fs] = await Promise.all([
+        api<Doc[]>(`/documents${qs}`),
+        api<Folder[]>("/documents/folders"),
+      ]);
       setDocs(Array.isArray(data) ? data : []);
+      setFolders(Array.isArray(fs) ? fs : []);
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [current]);
 
   useEffect(() => {
     setTimeout(() => void load(), 0);
   }, [load]);
+
+  const byId = new Map(folders.map((f) => [f.id, f]));
+
+  function depthOf(f: Folder): number {
+    let d = 0;
+    let cur: Folder | undefined = f;
+    while (cur?.parent_id) {
+      d += 1;
+      cur = byId.get(cur.parent_id);
+      if (d > 10) break; // cycle guard (backend blocks cycles anyway)
+    }
+    return d;
+  }
+
+  function pathTo(id: string | null): Folder[] {
+    const out: Folder[] = [];
+    let cur = id ? byId.get(id) : undefined;
+    while (cur) {
+      out.unshift(cur);
+      cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+    }
+    return out;
+  }
+
+  async function createFolder() {
+    const name = prompt("New folder name?");
+    if (!name) return;
+    try {
+      await api("/documents/folders", {
+        method: "POST",
+        json: { name, parent_id: current },
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Folder create failed");
+    }
+  }
+
+  async function renameFolder(f: Folder) {
+    const name = prompt("Rename folder", f.name);
+    if (!name || name === f.name) return;
+    try {
+      await api(`/documents/folders/${f.id}`, { method: "PATCH", json: { name } });
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Rename failed");
+    }
+  }
+
+  async function deleteFolder(f: Folder) {
+    if (!confirm(`Delete folder "${f.name}"?\n\nFiles move to root — no file is ever deleted.`)) {
+      return;
+    }
+    try {
+      await api(`/documents/folders/${f.id}`, { method: "DELETE" });
+      if (current === f.id) setCurrent(null);
+      await load();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        if (confirm(`${err.detail}`)) {
+          try {
+            await api(`/documents/folders/${f.id}?force=1`, { method: "DELETE" });
+            if (current === f.id) setCurrent(null);
+            await load();
+          } catch (e2) {
+            setError(e2 instanceof Error ? e2.message : "Delete failed");
+          }
+          return;
+        }
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Delete failed");
+    }
+  }
+
+  async function moveDoc(id: string, folderId: string) {
+    try {
+      await api(`/documents/${id}`, {
+        method: "PATCH",
+        json: { folder_id: folderId || null },
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Move failed");
+    }
+  }
+
+  async function openPreview(d: Doc) {
+    try {
+      const data = await api<SheetPreview>(`/documents/${d.id}/preview`);
+      setPreview({ name: d.name, data });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Preview failed");
+    }
+  }
 
   async function upload(e: React.FormEvent) {
     e.preventDefault();
@@ -102,6 +220,7 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
       const form = new FormData();
       form.append("file", file);
       form.append("category", category);
+      if (current) form.append("folder_id", current);
       const res = await apiForm<{ id: string; scan_status: string; name: string }>(
         "/documents",
         form,
@@ -131,12 +250,13 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
   }
 
   if (loading) return <Spinner label="Loading documents" />;
+  const crumbs = pathTo(current);
 
   return (
     <div>
       <SectionTitle
         title="Documents"
-        subtitle="Every upload is scanned for executables, macros and active content"
+        subtitle="Company file room — folders, secure scans, Excel/CSV previews"
       />
 
       {canUpload && (
@@ -177,6 +297,11 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
             </Button>
           </form>
           {note && <p className="mt-2 text-sm text-zinc-300">{note}</p>}
+          <p className="mt-1 text-xs text-jx-muted">
+            {current
+              ? `Uploading into "${pathTo(current).at(-1)?.name ?? ""}"`
+              : "Uploading to Root — .xlsx/.csv get a sheet preview"}
+          </p>
         </Card>
       )}
 
@@ -186,75 +311,248 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
         </div>
       )}
 
-      {docs.length === 0 ? (
-        <EmptyState
-          title="No documents yet"
-          hint="Upload contracts, reports or invoices — Jarvis extracts text and can summarize them."
-        />
-      ) : (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {docs.map((d) => (
-            <Card key={d.id} className="!p-4">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="truncate font-medium text-white" title={d.name}>
-                    {d.name}
+      <div className="flex flex-col gap-4 md:flex-row">
+        {/* ------------------------------------------------ folder tree */}
+        <aside className="w-full shrink-0 md:w-60">
+          <Card className="!p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wide text-jx-muted">
+                Folders
+              </span>
+              {canUpload && (
+                <button
+                  onClick={() => void createFolder()}
+                  className="text-xs text-zinc-300 hover:text-white"
+                >
+                  + New
+                </button>
+              )}
+            </div>
+            <button
+              onClick={() => setCurrent(null)}
+              className={`block w-full rounded-lg px-2 py-1.5 text-left text-sm ${
+                current === null
+                  ? "bg-zinc-500/30 text-white"
+                  : "text-zinc-400 hover:bg-zinc-500/15 hover:text-white"
+              }`}
+            >
+              📁 Root
+              <span className="ml-1 text-xs text-jx-muted">(all files)</span>
+            </button>
+            {folders.map((f) => (
+              <div key={f.id} className="group flex items-center gap-1">
+                <button
+                  onClick={() => setCurrent(f.id)}
+                  style={{ paddingLeft: `${8 + depthOf(f) * 12}px` }}
+                  className={`min-w-0 flex-1 truncate rounded-lg px-2 py-1.5 text-left text-sm ${
+                    current === f.id
+                      ? "bg-zinc-500/30 text-white"
+                      : "text-zinc-400 hover:bg-zinc-500/15 hover:text-white"
+                  }`}
+                  title={f.name}
+                >
+                  📁 {f.name}
+                </button>
+                {canUpload && (
+                  <span className="hidden shrink-0 gap-1 group-hover:flex">
+                    <button
+                      onClick={() => void renameFolder(f)}
+                      title="Rename folder"
+                      className="px-1 text-xs text-zinc-500 hover:text-white"
+                    >
+                      ✎
+                    </button>
+                    <button
+                      onClick={() => void deleteFolder(f)}
+                      title="Delete folder (files move to root)"
+                      className="px-1 text-xs text-zinc-500 hover:text-red-400"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                )}
+              </div>
+            ))}
+            {folders.length === 0 && (
+              <p className="mt-2 text-xs text-jx-muted">
+                No folders yet — group contracts, invoices, sheets here.
+              </p>
+            )}
+          </Card>
+        </aside>
+
+        {/* -------------------------------------------------- file list */}
+        <div className="min-w-0 flex-1">
+          <nav aria-label="Folder path" className="mb-3 flex flex-wrap items-center gap-1 text-sm text-jx-muted">
+            <button onClick={() => setCurrent(null)} className="hover:text-white">
+              Root
+            </button>
+            {crumbs.map((c) => (
+              <span key={c.id} className="flex items-center gap-1">
+                <span>/</span>
+                <button onClick={() => setCurrent(c.id)} className="hover:text-white">
+                  {c.name}
+                </button>
+              </span>
+            ))}
+            <span className="ml-auto text-xs">{docs.length} file(s)</span>
+          </nav>
+
+          {docs.length === 0 ? (
+            <EmptyState
+              title="No documents here"
+              hint="Upload contracts, reports or Excel sheets — Jarvis scans them and previews sheets inline."
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {docs.map((d) => (
+                <Card key={d.id} className="!p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-white" title={d.name}>
+                        {d.name}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <Badge status={d.scan_status} />
+                        <Badge status="active" label={d.category} />
+                        <span className="text-xs text-jx-muted">
+                          {fmtBytes(d.size_bytes)}
+                        </span>
+                      </div>
+                    </div>
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                    <Badge status={d.scan_status} />
-                    <Badge status="active" label={d.category} />
-                    <span className="text-xs text-jx-muted">
-                      {fmtBytes(d.size_bytes)}
+
+                  {d.summary ? (
+                    <p className="mt-2 line-clamp-3 text-xs text-jx-muted">{d.summary}</p>
+                  ) : null}
+
+                  {canUpload && (
+                    <select
+                      className="jx-input !mt-2 !w-full !py-1 !text-xs"
+                      value={d.folder_id ?? ""}
+                      onChange={(e) => void moveDoc(d.id, e.target.value)}
+                      aria-label={`Move ${d.name} to folder`}
+                    >
+                      <option value="">📁 Root</option>
+                      {folders.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          📁 {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <div className="mt-3 flex items-center justify-between text-xs">
+                    <span className="text-jx-muted">{fmtDateTime(d.created_at)}</span>
+                    <span className="flex gap-2">
+                      {d.has_sheet && (
+                        <button
+                          onClick={() => void openPreview(d)}
+                          className="text-emerald-400 hover:text-emerald-300"
+                        >
+                          Sheet
+                        </button>
+                      )}
+                      <a
+                        href={`${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1"}/documents/${d.id}/download`}
+                        className="text-zinc-400 hover:text-zinc-300"
+                        onClick={async (e) => {
+                          // attach bearer token via fetch instead of raw link
+                          e.preventDefault();
+                          try {
+                            const { tokens } = await import("@/lib/api");
+                            const res = await fetch(
+                              `${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1"}/documents/${d.id}/download`,
+                              { headers: { Authorization: `Bearer ${tokens.access ?? ""}` } },
+                            );
+                            const blob = await res.blob();
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = d.name;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          } catch {
+                            /* download failed silently — user can retry */
+                          }
+                        }}
+                      >
+                        Download
+                      </a>
+                      {canDelete && (
+                        <button
+                          onClick={() => void remove(d.id)}
+                          className="text-zinc-400 hover:text-zinc-300"
+                        >
+                          Delete
+                        </button>
+                      )}
                     </span>
                   </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ------------------------------------------------- sheet preview */}
+      {preview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setPreview(null)}
+          role="dialog"
+          aria-label={`Sheet preview of ${preview.name}`}
+        >
+          <div
+            className="max-h-[80vh] w-full max-w-4xl overflow-auto rounded-xl border border-zinc-600 bg-zinc-900 p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="truncate font-semibold text-white">
+                📊 {preview.name}
+              </div>
+              <Button variant="ghost" onClick={() => setPreview(null)}>
+                Close
+              </Button>
+            </div>
+            {preview.data.sheets.map((s, i) => (
+              <div key={`${s.name}-${i}`} className="mb-4">
+                <div className="mb-1 text-xs font-bold uppercase tracking-wide text-jx-muted">
+                  {s.name} — {s.rows.length} row(s)
                 </div>
+                {s.rows.length === 0 ? (
+                  <p className="text-sm text-jx-muted">Empty sheet.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full text-xs">
+                      <tbody>
+                        {s.rows.map((row, ri) => (
+                          <tr
+                            key={ri}
+                            className={
+                              ri === 0
+                                ? "bg-zinc-500/30 font-semibold text-white"
+                                : "odd:bg-zinc-800/40"
+                            }
+                          >
+                            {row.map((cell, ci) => (
+                              <td
+                                key={ci}
+                                className="border border-zinc-700 px-2 py-1 text-zinc-200"
+                              >
+                                {cell === null || cell === "" ? "—" : String(cell)}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-
-              {d.summary ? (
-                <p className="mt-2 line-clamp-3 text-xs text-jx-muted">{d.summary}</p>
-              ) : null}
-
-              <div className="mt-3 flex items-center justify-between text-xs">
-                <span className="text-jx-muted">{fmtDateTime(d.created_at)}</span>
-                <span className="flex gap-2">
-                  <a
-                    href={`${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1"}/documents/${d.id}/download`}
-                    className="text-zinc-400 hover:text-zinc-300"
-                    onClick={async (e) => {
-                      // attach bearer token via fetch instead of raw link
-                      e.preventDefault();
-                      try {
-                        const { tokens } = await import("@/lib/api");
-                        const res = await fetch(
-                          `${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1"}/documents/${d.id}/download`,
-                          { headers: { Authorization: `Bearer ${tokens.access ?? ""}` } },
-                        );
-                        const blob = await res.blob();
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement("a");
-                        a.href = url;
-                        a.download = d.name;
-                        a.click();
-                        URL.revokeObjectURL(url);
-                      } catch {
-                        /* download failed silently — user can retry */
-                      }
-                    }}
-                  >
-                    Download
-                  </a>
-                  {canDelete && (
-                    <button
-                      onClick={() => void remove(d.id)}
-                      className="text-zinc-400 hover:text-zinc-300"
-                    >
-                      Delete
-                    </button>
-                  )}
-                </span>
-              </div>
-            </Card>
-          ))}
+            ))}
+          </div>
         </div>
       )}
     </div>

@@ -6,6 +6,7 @@ from datetime import date, datetime, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 
@@ -13,6 +14,7 @@ from app.core.audit import record_audit
 from app.core.deps import CurrentUser, DbSession, require_permission
 from app.core.errors import Conflict, Forbidden, NotFound
 from app.models.hr import Attendance, Candidate, Employee, LeaveRequest
+from app.services import sheets as sheets_engine
 
 router = APIRouter(prefix="/hr", tags=["hr"])
 
@@ -101,6 +103,56 @@ async def list_employees(
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     rows = (await db.scalars(query.order_by(Employee.full_name).limit(limit))).all()
     return {"total": total or 0, "items": [_emp_dict(e) for e in rows]}
+
+
+@router.get("/employees/export")
+async def export_employees(
+    ctx: Annotated[CurrentUser, Depends(require_permission("hr.view"))],
+    db: DbSession,
+    format: Literal["xlsx", "csv"] = "xlsx",
+) -> Response:
+    """Workers sheet → real .xlsx (or CSV with UTF-8 BOM) download."""
+    rows = (
+        await db.scalars(
+            select(Employee)
+            .where(Employee.organization_id == ctx.org_id)
+            .order_by(Employee.full_name)
+        )
+    ).all()
+    header = [
+        "Employee Code", "Full Name", "Designation", "Email", "Phone",
+        "Join Date", "Status", "Base Salary", "Currency",
+    ]
+    data = [
+        [
+            e.employee_code, e.full_name, e.designation or "", e.email or "",
+            e.phone or "",
+            e.join_date.isoformat() if e.join_date else "",
+            e.status,
+            float(e.base_salary) if e.base_salary is not None else "",
+            e.currency or "",
+        ]
+        for e in rows
+    ]
+    table = [header, *data]
+    if format == "csv":
+        content = sheets_engine.build_csv(table)
+        media = "text/csv; charset=utf-8"
+        fname = "employees.csv"
+    else:
+        content = sheets_engine.build_xlsx([("Employees", table)])
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        fname = "employees.xlsx"
+    await record_audit(
+        db, organization_id=ctx.org_id, action="hr.employees.export",
+        actor_user_id=ctx.user_id, entity="employee",
+        detail={"format": format, "rows": len(data)},
+    )
+    await db.commit()
+    return Response(
+        content=content, media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @router.post("/employees", status_code=201)

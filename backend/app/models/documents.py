@@ -30,11 +30,32 @@ class Document(Base):
     extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     tags: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON array
+    # File Room: NULL = root; otherwise the containing DocumentFolder id.
+    folder_id: Mapped[str | None] = mapped_column(
+        UUID, nullable=True, index=True
+    )
+    # Excel/CSV preview: {"sheets": [{"name": ..., "rows": [[...]]}]} (bounded).
+    sheet_data: Mapped[str | None] = mapped_column(Text, nullable=True)
     uploaded_by: Mapped[str | None] = mapped_column(UUID, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DocumentFolder(Base):
+    """Company folder tree for the File Room (org-scoped, max depth 5)."""
+
+    __tablename__ = "document_folders"
+
+    id: Mapped[str] = mapped_column(UUID, primary_key=True)
+    organization_id: Mapped[str] = mapped_column(UUID, index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    parent_id: Mapped[str | None] = mapped_column(UUID, nullable=True, index=True)
+    created_by: Mapped[str | None] = mapped_column(UUID, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
 
 
 class MeetingNote(Base):

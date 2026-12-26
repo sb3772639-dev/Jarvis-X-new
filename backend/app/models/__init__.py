@@ -15,7 +15,7 @@ from app.models.billing import (  # noqa: F401
     UsageRecord,
 )
 from app.models.crm import Customer, Deal, Lead  # noqa: F401
-from app.models.documents import Document, MeetingNote  # noqa: F401
+from app.models.documents import Document, DocumentFolder, MeetingNote  # noqa: F401
 from app.models.dropship import (  # noqa: F401
     DropOrder,
     DropProduct,
@@ -75,7 +75,7 @@ __all__ = [
     "Employee", "Attendance", "LeaveRequest", "Candidate",
     "Invoice", "Quotation",
     "Product", "StockMovement",
-    "Document", "MeetingNote", "OutboxMessage",
+    "Document", "DocumentFolder", "MeetingNote", "OutboxMessage",
     "Conversation", "Message", "MemoryEntry", "AgentRun",
     "Plan", "Subscription", "UsageRecord", "License", "SupportTicket", "TicketReply",
     "IntegrationConnection", "WebhookEndpoint", "McpTool", "McpServer",

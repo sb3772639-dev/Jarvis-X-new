@@ -1,7 +1,8 @@
-"""Documents API — upload, scan, list, download, soft-delete, meeting notes."""
+"""Documents API — upload, scan, list, download, soft-delete, meeting notes, File Room."""
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -9,20 +10,22 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete as sa_delete, func, select, update as sa_update
 
 from app.core.audit import record_audit
 from app.core.config import settings
 from app.core.deps import CurrentUser, DbSession, require_permission
 from app.core.errors import AppError, NotFound, ValidationFailed
-from app.models.documents import Document, MeetingNote
+from app.models.documents import Document, DocumentFolder, MeetingNote
+from app.services import sheets as sheets_engine
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 MAX_UPLOAD_MB = 25
+MAX_FOLDER_DEPTH = 5
 ALLOWED_EXT = {
     ".pdf", ".docx", ".doc", ".txt", ".md", ".csv", ".xlsx", ".xls",
     ".pptx", ".png", ".jpg", ".jpeg", ".webp",
@@ -84,6 +87,8 @@ def _doc_dict(d: Document) -> dict:
         "scan_status": d.scan_status, "tags": d.tags,
         "summary": (d.summary or "")[:500] or None,
         "has_text": bool(d.extracted_text),
+        "folder_id": d.folder_id,
+        "has_sheet": bool(d.sheet_data),
         "uploaded_by": d.uploaded_by,
         "created_at": d.created_at.isoformat() if d.created_at else None,
     }
@@ -94,7 +99,9 @@ async def list_documents(
     ctx: ViewDep, db: DbSession,
     category: str | None = None,
     q: str | None = None,
+    folder_id: str | None = None,
 ) -> list[dict]:
+    """folder_id: omit = every folder; 'root' = unfiled only; else that folder."""
     query = select(Document).where(
         Document.organization_id == ctx.org_id, Document.deleted_at.is_(None)
     )
@@ -102,6 +109,10 @@ async def list_documents(
         query = query.where(Document.category == category)
     if q:
         query = query.where(Document.name.ilike(f"%{q}%"))
+    if folder_id == "root":
+        query = query.where(Document.folder_id.is_(None))
+    elif folder_id:
+        query = query.where(Document.folder_id == folder_id)
     rows = (await db.scalars(query.order_by(Document.created_at.desc()).limit(200))).all()
     return [_doc_dict(d) for d in rows]
 
@@ -112,6 +123,7 @@ async def upload_document(
     db: DbSession,
     file: UploadFile = File(...),
     category: str = Form(default="general"),
+    folder_id: str | None = Form(default=None),
 ) -> dict:
     name = file.filename or "unnamed"
     ext = Path(name).suffix.lower()
@@ -128,6 +140,16 @@ async def upload_document(
     data = await file.read()
     if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
         raise AppError(413, f"File exceeds {MAX_UPLOAD_MB} MB limit.")
+
+    if folder_id:
+        folder = await db.scalar(
+            select(DocumentFolder).where(
+                DocumentFolder.id == folder_id,
+                DocumentFolder.organization_id == ctx.org_id,
+            )
+        )
+        if folder is None:
+            raise NotFound("Folder not found.")
 
     scan_status, reason = _scan_file(name, data)
     if scan_status == "blocked":
@@ -149,11 +171,19 @@ async def upload_document(
 
     extracted = _extract_text(name, data)
 
+    # Excel/CSV → bounded in-DB preview (File Room sheet viewer).
+    sheet_json: str | None = None
+    if ext in (".xlsx", ".xls", ".csv"):
+        parsed = sheets_engine.parse_workbook(data, ext)
+        if parsed:
+            sheet_json = json.dumps(parsed, ensure_ascii=False)
+
     doc = Document(
         id=doc_id, organization_id=ctx.org_id, name=name,
         storage_path=str(org_dir / stored_name), mime_type=file.content_type,
         size_bytes=len(data), category=category, checksum_sha256=digest,
         scan_status=scan_status, extracted_text=extracted,
+        folder_id=folder_id, sheet_data=sheet_json,
         tags="[]", uploaded_by=ctx.user_id, created_at=datetime.now(timezone.utc),
     )
     db.add(doc)
@@ -230,6 +260,242 @@ def _extract_office_text(data: bytes, ext: str) -> str | None:
         return out[:200_000] or None
 
 
+# ------------------------------------------------------------------ File Room (folders)
+
+class FolderIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    parent_id: str | None = None
+
+
+class FolderUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    parent_id: str | None = None
+
+
+def _folder_dict(f: DocumentFolder) -> dict:
+    return {
+        "id": f.id, "name": f.name, "parent_id": f.parent_id,
+        "created_at": f.created_at.isoformat() if f.created_at else None,
+    }
+
+
+def _clean_folder_name(name: str) -> str:
+    name = (name or "").strip()
+    if not name:
+        raise ValidationFailed("Folder name cannot be empty.")
+    if any(ch in name for ch in ("/", "\\", "..")):
+        raise ValidationFailed("Folder name cannot contain / \\ or ..")
+    return name[:200]
+
+
+async def _get_folder(db: DbSession, org_id: str, folder_id: str) -> DocumentFolder:
+    folder = await db.scalar(
+        select(DocumentFolder).where(
+            DocumentFolder.id == folder_id,
+            DocumentFolder.organization_id == org_id,
+        )
+    )
+    if folder is None:
+        raise NotFound("Folder")
+    return folder
+
+
+async def _folder_depth(db: DbSession, folder: DocumentFolder) -> int:
+    depth, current = 1, folder
+    while current.parent_id:
+        depth += 1
+        if depth > MAX_FOLDER_DEPTH + 1:
+            break
+        parent = await db.get(DocumentFolder, current.parent_id)
+        if parent is None:
+            break
+        current = parent
+    return depth
+
+
+async def _inside(db: DbSession, ancestor_id: str, node: DocumentFolder) -> bool:
+    """True when node is ancestor_id itself or lives under it (cycle guard)."""
+    current: DocumentFolder | None = node
+    seen: set[str] = set()
+    while current is not None and current.id not in seen:
+        if current.id == ancestor_id:
+            return True
+        seen.add(current.id)
+        current = (
+            await db.get(DocumentFolder, current.parent_id)
+            if current.parent_id else None
+        )
+    return False
+
+
+async def _sibling_named(
+    db: DbSession, org_id: str, parent_id: str | None, name: str,
+    exclude_id: str | None = None,
+) -> DocumentFolder | None:
+    query = select(DocumentFolder).where(
+        DocumentFolder.organization_id == org_id,
+        DocumentFolder.parent_id == (parent_id or None),
+        func.lower(DocumentFolder.name) == name.lower(),
+    )
+    if exclude_id:
+        query = query.where(DocumentFolder.id != exclude_id)
+    return await db.scalar(query)
+
+
+@router.get("/folders")
+async def list_folders(ctx: ViewDep, db: DbSession) -> list[dict]:
+    rows = (
+        await db.scalars(
+            select(DocumentFolder)
+            .where(DocumentFolder.organization_id == ctx.org_id)
+            .order_by(func.lower(DocumentFolder.name))
+        )
+    ).all()
+    return [_folder_dict(f) for f in rows]
+
+
+@router.post("/folders", status_code=201)
+async def create_folder(ctx: ManageDep, db: DbSession, body: FolderIn) -> dict:
+    name = _clean_folder_name(body.name)
+    if body.parent_id:
+        parent = await _get_folder(db, ctx.org_id, body.parent_id)
+        if await _folder_depth(db, parent) >= MAX_FOLDER_DEPTH:
+            raise ValidationFailed(
+                f"Maximum folder depth ({MAX_FOLDER_DEPTH}) reached."
+            )
+    if await _sibling_named(db, ctx.org_id, body.parent_id, name):
+        raise ValidationFailed(f"A folder named '{name}' already exists here.")
+    folder = DocumentFolder(
+        id=str(uuid.uuid4()), organization_id=ctx.org_id, name=name,
+        parent_id=body.parent_id, created_by=ctx.user_id,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(folder)
+    await record_audit(
+        db, organization_id=ctx.org_id, action="doc.folder.create",
+        actor_user_id=ctx.user_id, entity="document_folder",
+        entity_id=folder.id, detail={"name": name},
+    )
+    await db.commit()
+    return _folder_dict(folder)
+
+
+@router.patch("/folders/{folder_id}")
+async def update_folder(
+    ctx: ManageDep, db: DbSession, folder_id: str, body: FolderUpdateIn,
+) -> dict:
+    folder = await _get_folder(db, ctx.org_id, folder_id)
+
+    if "name" in body.model_fields_set and body.name is not None:
+        name = _clean_folder_name(body.name)
+        if await _sibling_named(db, ctx.org_id, folder.parent_id, name,
+                                exclude_id=folder.id):
+            raise ValidationFailed(f"A folder named '{name}' already exists here.")
+        folder.name = name
+
+    if "parent_id" in body.model_fields_set:
+        if body.parent_id:
+            if body.parent_id == folder.id:
+                raise ValidationFailed("A folder cannot live inside itself.")
+            new_parent = await _get_folder(db, ctx.org_id, body.parent_id)
+            if await _inside(db, folder.id, new_parent):
+                raise ValidationFailed(
+                    "Cannot move a folder into its own subfolder."
+                )
+            if await _folder_depth(db, new_parent) >= MAX_FOLDER_DEPTH:
+                raise ValidationFailed(
+                    f"Maximum folder depth ({MAX_FOLDER_DEPTH}) reached."
+                )
+            folder.parent_id = new_parent.id
+        else:
+            folder.parent_id = None  # explicit move-to-root
+
+    await record_audit(
+        db, organization_id=ctx.org_id, action="doc.folder.update",
+        actor_user_id=ctx.user_id, entity="document_folder",
+        entity_id=folder.id,
+        detail={"name": folder.name, "parent_id": folder.parent_id},
+    )
+    await db.commit()
+    return _folder_dict(folder)
+
+
+@router.delete("/folders/{folder_id}")
+async def delete_folder(
+    ctx: ManageDep, db: DbSession, folder_id: str, force: int = 0,
+) -> dict:
+    """Non-empty folders need force=1: everything then falls back to root.
+
+    Files are NEVER destroyed by a folder delete — subfolders are removed
+    and their files are promoted to the root.
+    """
+    folder = await _get_folder(db, ctx.org_id, folder_id)
+
+    all_ids = [folder.id]
+    i = 0
+    while i < len(all_ids):
+        children = (
+            await db.scalars(
+                select(DocumentFolder).where(
+                    DocumentFolder.organization_id == ctx.org_id,
+                    DocumentFolder.parent_id == all_ids[i],
+                )
+            )
+        ).all()
+        for child in children:
+            if child.id not in all_ids:
+                all_ids.append(child.id)
+        i += 1
+
+    file_count = (
+        await db.scalar(
+            select(func.count()).select_from(Document).where(
+                Document.organization_id == ctx.org_id,
+                Document.deleted_at.is_(None),
+                Document.folder_id.in_(all_ids),
+            )
+        )
+    ) or 0
+    subfolder_count = len(all_ids) - 1
+    if (file_count or subfolder_count) and not force:
+        from app.core.errors import Conflict
+
+        raise Conflict(
+            f"Folder is not empty ({file_count} file(s), "
+            f"{subfolder_count} subfolder(s)). Repeat with force=1 to move "
+            f"everything to the root — no file is ever deleted by this."
+        )
+
+    await db.execute(
+        sa_update(Document)
+        .where(
+            Document.organization_id == ctx.org_id,
+            Document.folder_id.in_(all_ids),
+        )
+        .values(folder_id=None)
+    )
+    await db.execute(
+        sa_delete(DocumentFolder).where(
+            DocumentFolder.organization_id == ctx.org_id,
+            DocumentFolder.id.in_(all_ids),
+        )
+    )
+    await record_audit(
+        db, organization_id=ctx.org_id, action="doc.folder.delete",
+        actor_user_id=ctx.user_id, entity="document_folder",
+        entity_id=folder.id,
+        detail={
+            "name": folder.name, "folders_removed": len(all_ids),
+            "files_moved_to_root": file_count,
+        },
+    )
+    await db.commit()
+    return {
+        "deleted": True, "folders_removed": len(all_ids),
+        "files_moved_to_root": file_count,
+    }
+
+
 @router.get("/{doc_id}/download")
 async def download_document(doc_id: str, ctx: ViewDep, db: DbSession) -> FileResponse:
     d = await db.scalar(
@@ -265,6 +531,75 @@ async def get_document(doc_id: str, ctx: ViewDep, db: DbSession) -> dict:
     out["extracted_text"] = (d.extracted_text or "")[:20_000]
     out["checksum_sha256"] = d.checksum_sha256
     return out
+
+
+class DocUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=500)
+    folder_id: str | None = None  # null/"root" = move to root (fields_set)
+
+
+@router.patch("/{doc_id}")
+async def update_document(
+    doc_id: str, ctx: ManageDep, db: DbSession, body: DocUpdateIn,
+) -> dict:
+    """Rename a file and/or move it between File Room folders."""
+    d = await db.scalar(
+        select(Document).where(
+            Document.id == doc_id,
+            Document.organization_id == ctx.org_id,
+            Document.deleted_at.is_(None),
+        )
+    )
+    if not d:
+        raise NotFound("Document")
+
+    if "name" in body.model_fields_set and body.name is not None:
+        clean = body.name.strip()
+        if not clean or any(ch in clean for ch in ("/", "\\")):
+            raise ValidationFailed(
+                "Name cannot be empty or contain / or \\."
+            )
+        d.name = clean[:500]
+
+    if "folder_id" in body.model_fields_set:
+        if body.folder_id:
+            await _get_folder(db, ctx.org_id, body.folder_id)
+            d.folder_id = body.folder_id
+        else:
+            d.folder_id = None
+
+    await record_audit(
+        db, organization_id=ctx.org_id, action="doc.update",
+        actor_user_id=ctx.user_id, entity="document", entity_id=doc_id,
+        detail={"name": d.name, "folder_id": d.folder_id},
+    )
+    await db.commit()
+    return _doc_dict(d)
+
+
+@router.get("/{doc_id}/preview")
+async def preview_document(doc_id: str, ctx: ViewDep, db: DbSession) -> dict:
+    """Parsed sheet rows for .xlsx/.xls/.csv uploads (bounded, in-DB)."""
+    d = await db.scalar(
+        select(Document).where(
+            Document.id == doc_id,
+            Document.organization_id == ctx.org_id,
+            Document.deleted_at.is_(None),
+        )
+    )
+    if not d:
+        raise NotFound("Document")
+    if not d.sheet_data:
+        raise AppError(
+            409, "No sheet preview for this file "
+            "(only .xlsx / .xls / .csv uploads get one).",
+            type_="no-preview", title="No Preview",
+        )
+    try:
+        return json.loads(d.sheet_data)
+    except json.JSONDecodeError as exc:
+        raise AppError(500, "Stored preview is unreadable.",
+                       type_="preview-corrupt", title="Server Error") from exc
 
 
 @router.delete("/{doc_id}")
