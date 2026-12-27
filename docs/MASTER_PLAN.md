@@ -52,7 +52,7 @@
 | 25 | 24/7 background assistant | **PARTIAL** | Startup scripts, tray, scheduler, health checks. Honest: laptop off = off (documented) |
 | 26 | Security/permissions/privacy | **PASS** | JWT+MFA, RBAC, audit, injection guard, rate limit, encrypted creds, approval expiry, e-stop |
 | 27 | Error handling & recovery | **PARTIAL** | Structured errors + honest messages everywhere. **Gaps:** partial-execution reporting granularity, queue recovery |
-| 28 | Testing & E2E | **PARTIAL** | 469 backend tests + **25 frontend vitest tests** (2026-12-26) + build PASS + live voice/WhatsApp/graph runs + **Locust load baseline PASS** (2026-12-25). **Gap:** E2E UI tests |
+| 28 | Testing & E2E | **PARTIAL** | 478 backend tests + **25 frontend vitest tests** (2026-12-27) + build PASS + live voice/WhatsApp/graph runs + **Locust load baseline PASS** (2026-12-25). **Gap:** E2E UI tests |
 | 29 | Final documentation (10 docs) | **PASS** | All 8 named docs delivered (FINAL_REPORT, VOICE_SYSTEM, AGENT_SYSTEM, INTEGRATIONS, SECURITY, SETUP_GUIDE, TROUBLESHOOTING, TESTING) + FEATURE_INVENTORY, ARCHITECTURE, KEY_SETUP, USER_GUIDE, KNOWN_GAPS + dept docs — 24 total (2026-12-23) |
 | 30 | Definition of complete | **PASS** | Ye hi bar hai — har phase is par check hoga |
 | 31 | Execution instructions | **PASS** | Plan neeche; continuous execution jaari |
@@ -153,6 +153,37 @@ unavoidable decision.
   category=invoice, auto=true.
 - ✅ Tests: `test_file_room.py` grew 4 → 8 (content search, auto-cat,
   agent tools end-to-end, heuristic + routing units).
+
+### Phase H3 — File Room completeness (2026-12-27) — COMPLETE
+- ✅ **Host file browser (Choose File fix)**: the embedded webview
+  blocks the native file dialog, so the UI gained "🖥 Browse computer" —
+  `GET /documents/fs/list` (drives + Home/Desktop/Documents/Downloads,
+  path bar, up-nav, 500-entry cap, permission-denied handled) +
+  `POST /documents/fs/ingest` (copies the picked file through the SAME
+  scan/store/extract pipeline, `doc.manage` + audited with source_path).
+  Upload pipeline refactored into a shared `_ingest_bytes` (ext gate
+  still BEFORE the body is read). Live browser proof: picked a .txt from
+  disk → "taken from this computer and scanned clean".
+- ✅ **File versioning**: `document_versions` table + `documents.version_no`.
+  Same filename + new bytes = version bump on the SAME row (old bytes
+  snapshotted first — append-only, nothing ever lost); same bytes =
+  honest `duplicate` (no second row). Endpoints: `GET /{id}/versions`
+  (history + current), `GET .../versions/{vid}/download` (exact old
+  bytes), `POST .../restore` (snapshots current first → reversible,
+  blocked if the scan rejects the old bytes). UI: `v2` badge + history
+  modal with Download/Restore. Org isolation + guards covered.
+- ✅ **Folder sharing (ACL)**: `document_folder_shares` table — first
+  share RESTRICTS the folder (subtree inherits), zero shares = open
+  (classic behaviour, nothing breaks), last revoked share re-opens it.
+  `view` = read inside, `manage` = rename/move/upload/share; admin/owner
+  bypass everything. Enforced on: list/search/read/download/preview/
+  versions (view), upload/move/folder-CRUD/restore/delete (manage),
+  AND the AI agent tools (`list_folders`/`search_documents`/
+  `read_document`/`list_documents`) so Jarvis never leaks a file the
+  asking user can't see. Share endpoints are `doc.manage` + audited +
+  member-only targets. UI: 👥 button per folder, share modal with
+  email + view/manage + Revoke, 🔒 badge on restricted folders. Live
+  API proof 24/24 + browser screenshot of the share modal.
 
 Har phase ke baad: tests → commit → push → agla phase. Inventory
 (Feature/KNOWN_GAPS) update hoti rahegi.

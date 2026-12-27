@@ -115,11 +115,13 @@ cd backend
 ```
 
 `backend/pytest.ini` sets `asyncio_mode = auto` and `testpaths = tests`.
-Expected result: **469 passed** (2026-12-26 full-suite run; earlier
-checkpoints expected 465/461). ⚠️ **UNVERIFIED in this checkout** (no
+Expected result: **478 passed** (2026-12-27 full-suite run; earlier
+checkpoints expected 469/465/461). ⚠️ **UNVERIFIED in this checkout** (no
 `backend/.venv` present, so the suite was not executed here; the repo contains
-458 `def test_` functions across 39 files, and `docs/MASTER_PLAN.md` records the
+467 `def test_` functions across 40 files, and `docs/MASTER_PLAN.md` records the
 2026-12-21 baseline as 407 passed). Trust your own run's summary line.
+If your shell caps commands at 10 minutes, run the suite in 2 chunks
+(20 test files each) — the recorded run took ~15 min total.
 
 If tests hang right after you added one: confirm you did not set `APP_ENV` or
 `DATABASE_URL` yourself — `conftest.py` must set them **before any app import**

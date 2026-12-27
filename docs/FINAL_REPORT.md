@@ -48,7 +48,7 @@ screenshot with 0 console errors). Claims that cannot be proven stay
 
 | Area | Status | Evidence |
 |---|---|---|
-| Backend test suite | **PASS** | **469 passed** (2026-12-26, `pytest -q`, ~13 min — last recorded full-suite run); 37 test files, 458 test functions + 11 parametrized cases = 469 |
+| Backend test suite | **PASS** | **478 passed** (2026-12-27, `pytest -q`, ~15 min in 2 chunks — last recorded full-suite run); 40 test files, 467 test functions + 11 parametrized cases = 478 |
 | Frontend build | **PASS** | `npm run build` → **EXIT 0** (last recorded run) |
 | Frontend lint | **PASS** | `npx.cmd eslint` → **0 errors, 0 warnings** — burned down from 53 pre-existing problems (verified live 2026-12-23, Phase G) |
 | Frontend unit tests | **PASS** | vitest 5.1.2 + Testing Library installed; **25 tests in 2 files PASS** (`npm.cmd test`, 2026-12-23) — baseline, coverage still partial |
@@ -205,7 +205,7 @@ requires a migration head instead of `create_all`.
 
 ## 5. Evidence (proofs collected for this report)
 
-1. **Backend suite:** 469 passed — last recorded full run, 2026-12-26,
+1. **Backend suite:** 478 passed — last recorded full run, 2026-12-27,
    `pytest -q`, ~13 min (incl. Phase H/H2 File Room tests).
 2. **Frontend build:** `npm run build` → EXIT 0 (last recorded run).
 3. **Frontend lint (re-verified live 2026-12-23):** `npx.cmd eslint` →
