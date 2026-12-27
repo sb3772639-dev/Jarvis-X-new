@@ -17,8 +17,12 @@ from sqlalchemy import delete as sa_delete, func, select, update as sa_update
 from app.core.audit import record_audit
 from app.core.config import settings
 from app.core.deps import CurrentUser, DbSession, require_permission
-from app.core.errors import AppError, NotFound, ValidationFailed
-from app.models.documents import Document, DocumentFolder, MeetingNote
+from app.core.errors import AppError, Forbidden, NotFound, ValidationFailed
+from app.models.documents import (
+    Document, DocumentFolder, DocumentFolderShare, DocumentVersion, MeetingNote,
+)
+from app.models.identity import Membership, User
+from app.services import folder_access as fa
 from app.services import sheets as sheets_engine
 
 logger = logging.getLogger(__name__)
@@ -89,6 +93,7 @@ def _doc_dict(d: Document) -> dict:
         "has_text": bool(d.extracted_text),
         "folder_id": d.folder_id,
         "has_sheet": bool(d.sheet_data),
+        "version_no": d.version_no or 1,
         "uploaded_by": d.uploaded_by,
         "created_at": d.created_at.isoformat() if d.created_at else None,
     }
@@ -105,6 +110,16 @@ async def list_documents(
     query = select(Document).where(
         Document.organization_id == ctx.org_id, Document.deleted_at.is_(None)
     )
+    # folder sharing: hide files that live in restricted folders this user
+    # has no share on (None = unrestricted: admin/owner or nothing shared).
+    visible = await fa.visible_folder_ids(
+        db, org_id=ctx.org_id, user_id=ctx.user_id, role=ctx.role,
+    )
+    if visible is not None:
+        query = query.where(
+            (Document.folder_id.is_(None))
+            | (Document.folder_id.in_(visible))
+        )
     if category:
         query = query.where(Document.category == category)
     if q:
@@ -118,6 +133,8 @@ async def list_documents(
     if folder_id == "root":
         query = query.where(Document.folder_id.is_(None))
     elif folder_id:
+        if visible is not None and folder_id not in visible:
+            raise Forbidden("This folder is not shared with you.")
         query = query.where(Document.folder_id == folder_id)
     rows = (await db.scalars(query.order_by(Document.created_at.desc()).limit(200))).all()
     return [_doc_dict(d) for d in rows]
@@ -183,6 +200,13 @@ async def _ingest_bytes(
         )
         if folder is None:
             raise NotFound("Folder not found.")
+        if not await fa.can_manage_folder(
+            db, folder, org_id=ctx.org_id, user_id=ctx.user_id, role=ctx.role,
+        ):
+            raise Forbidden(
+                "This folder is restricted — a 'manage' share is required "
+                "to put files into it."
+            )
 
     scan_status, reason = _scan_file(name, data)
     if scan_status == "blocked":
@@ -196,6 +220,38 @@ async def _ingest_bytes(
                        type_="file-blocked", title="File Blocked")
 
     digest = hashlib.sha256(data).hexdigest()
+
+    # ---- file versioning: same filename already live in this org? ----
+    # Same bytes → honest duplicate (no second row). Different bytes →
+    # snapshot the current content first, then replace (append-only
+    # history: nothing is ever lost by an overwrite).
+    existing = await db.scalar(
+        select(Document).where(
+            Document.organization_id == ctx.org_id,
+            Document.name == name,
+            Document.deleted_at.is_(None),
+        ).order_by(Document.created_at.desc()).limit(1)
+    )
+    if existing is not None:
+        if existing.checksum_sha256 == digest:
+            await record_audit(
+                db, organization_id=ctx.org_id, action="doc.upload.duplicate",
+                actor_user_id=ctx.user_id, entity="document",
+                entity_id=existing.id,
+                detail={"name": name, "size": len(data)},
+            )
+            await db.commit()
+            out = _doc_dict(existing)
+            out["scan_reason"] = reason
+            out["auto_categorized"] = False
+            out["duplicate"] = True
+            return out
+        return await _replace_document_content(
+            ctx, db, existing, data=data, mime_type=mime_type, digest=digest,
+            ext=ext, scan_status=scan_status, reason=reason,
+            audit_action=audit_action, extra_detail=extra_detail,
+        )
+
     doc_id = str(uuid.uuid4())
     org_dir = _storage_root() / ctx.org_id
     org_dir.mkdir(parents=True, exist_ok=True)
@@ -240,6 +296,216 @@ async def _ingest_bytes(
     out = _doc_dict(doc)
     out["scan_reason"] = reason
     out["auto_categorized"] = auto_used
+    return out
+
+
+# ---------------------------------------------------------- file versioning
+async def _snapshot_version(
+    db, *, doc: Document, actor: str | None, note: str,
+) -> None:
+    """Copy the document's CURRENT bytes into version history (append-only)."""
+    ver_no = doc.version_no or 1
+    src = Path(doc.storage_path)
+    ver_dir = _storage_root() / doc.organization_id / "versions" / doc.id
+    ver_dir.mkdir(parents=True, exist_ok=True)
+    ext = Path(doc.name).suffix.lower()
+    dst = ver_dir / f"v{ver_no}{ext}"
+    try:
+        if src.is_file():
+            dst.write_bytes(src.read_bytes())
+    except OSError as exc:  # history row still records the attempt honestly
+        logger.warning("version snapshot failed for %s: %s", doc.id, exc)
+    db.add(DocumentVersion(
+        id=str(uuid.uuid4()), document_id=doc.id,
+        organization_id=doc.organization_id, version_no=ver_no,
+        storage_path=str(dst), size_bytes=doc.size_bytes,
+        checksum_sha256=doc.checksum_sha256, scan_status=doc.scan_status,
+        note=note, created_by=actor, created_at=datetime.now(timezone.utc),
+    ))
+
+
+async def _replace_document_content(
+    ctx: CurrentUser, db, doc: Document, *, data: bytes,
+    mime_type: str | None, digest: str, ext: str, scan_status: str,
+    reason: str, audit_action: str, extra_detail: dict | None,
+) -> dict:
+    """Same filename, new content → version bump (old bytes snapshotted)."""
+    await _snapshot_version(
+        db, doc=doc, actor=ctx.user_id, note="replaced by re-upload",
+    )
+    org_dir = _storage_root() / ctx.org_id
+    org_dir.mkdir(parents=True, exist_ok=True)
+    stored = org_dir / f"{doc.id}{ext}"
+    stored.write_bytes(data)
+
+    doc.storage_path = str(stored)
+    doc.mime_type = mime_type or doc.mime_type
+    doc.size_bytes = len(data)
+    doc.checksum_sha256 = digest
+    doc.scan_status = scan_status
+    doc.extracted_text = _extract_text(doc.name, data)
+    doc.version_no = (doc.version_no or 1) + 1
+    # folder stays where it was — moving is an explicit PATCH, never a
+    # side effect of re-uploading the same filename.
+
+    if ext in (".xlsx", ".xls", ".csv"):
+        parsed = sheets_engine.parse_workbook(data, ext)
+        doc.sheet_data = (
+            json.dumps(parsed, ensure_ascii=False) if parsed else None
+        )
+
+    detail = {"name": doc.name, "size": len(data), "scan": scan_status,
+              "version_no": doc.version_no}
+    if extra_detail:
+        detail.update(extra_detail)
+    await record_audit(
+        db, organization_id=ctx.org_id, action=audit_action,
+        actor_user_id=ctx.user_id, entity="document", entity_id=doc.id,
+        detail=detail,
+    )
+    await db.commit()
+    out = _doc_dict(doc)
+    out["scan_reason"] = reason
+    out["auto_categorized"] = False
+    out["versioned"] = True
+    return out
+
+
+async def _get_owned_doc(db, ctx, doc_id: str) -> Document:
+    doc = await db.scalar(
+        select(Document).where(
+            Document.id == doc_id,
+            Document.organization_id == ctx.org_id,
+            Document.deleted_at.is_(None),
+        )
+    )
+    if doc is None:
+        raise NotFound("Document not found.")
+    return doc
+
+
+@router.get("/{doc_id}/versions")
+async def list_document_versions(
+    doc_id: str, ctx: ViewDep, db: DbSession,
+) -> dict:
+    """Version history: past snapshots + the current content."""
+    doc = await _get_owned_doc(db, ctx, doc_id)
+    await _require_view(db, ctx, doc.folder_id)
+    rows = (await db.scalars(
+        select(DocumentVersion)
+        .where(DocumentVersion.document_id == doc.id,
+               DocumentVersion.organization_id == ctx.org_id)
+        .order_by(DocumentVersion.version_no.desc())
+    )).all()
+    items = [
+        {
+            "id": v.id, "version_no": v.version_no,
+            "size_bytes": v.size_bytes, "scan_status": v.scan_status,
+            "note": v.note,
+            "created_at": v.created_at.isoformat() if v.created_at else None,
+            "is_current": False,
+        }
+        for v in rows
+    ]
+    items.append({
+        "id": None, "version_no": doc.version_no or 1,
+        "size_bytes": doc.size_bytes, "scan_status": doc.scan_status,
+        "note": "current content",
+        "created_at": doc.created_at.isoformat() if doc.created_at else None,
+        "is_current": True,
+    })
+    return {"name": doc.name, "current_version": doc.version_no or 1,
+            "items": items}
+
+
+@router.get("/{doc_id}/versions/{version_id}/download")
+async def download_document_version(
+    doc_id: str, version_id: str, ctx: ViewDep, db: DbSession,
+) -> FileResponse:
+    doc = await _get_owned_doc(db, ctx, doc_id)
+    await _require_view(db, ctx, doc.folder_id)
+    v = await db.scalar(
+        select(DocumentVersion).where(
+            DocumentVersion.id == version_id,
+            DocumentVersion.document_id == doc.id,
+            DocumentVersion.organization_id == ctx.org_id,
+        )
+    )
+    if v is None:
+        raise NotFound("Version not found.")
+    p = Path(v.storage_path)
+    if not p.is_file():
+        raise NotFound("Version snapshot bytes are missing on disk.")
+    return FileResponse(
+        p,
+        filename=f"v{v.version_no}_{doc.name}",
+        media_type=doc.mime_type or "application/octet-stream",
+    )
+
+
+@router.post("/{doc_id}/versions/{version_id}/restore")
+async def restore_document_version(
+    doc_id: str, version_id: str, ctx: ManageDep, db: DbSession,
+) -> dict:
+    """Make an old version the current content — current is snapshotted
+    first, so restore is itself reversible (append-only, nothing lost)."""
+    doc = await _get_owned_doc(db, ctx, doc_id)
+    await _require_manage(db, ctx, doc.folder_id)
+    v = await db.scalar(
+        select(DocumentVersion).where(
+            DocumentVersion.id == version_id,
+            DocumentVersion.document_id == doc.id,
+            DocumentVersion.organization_id == ctx.org_id,
+        )
+    )
+    if v is None:
+        raise NotFound("Version not found.")
+    src = Path(v.storage_path)
+    if not src.is_file():
+        raise NotFound("Version snapshot bytes are missing on disk.")
+    data = src.read_bytes()
+    if hashlib.sha256(data).hexdigest() == doc.checksum_sha256:
+        out = _doc_dict(doc)  # already the current content — honest no-op
+        out["restored"] = False
+        return out
+
+    scan_status, reason = _scan_file(doc.name, data)
+    if scan_status == "blocked":
+        raise AppError(415, f"Restore blocked by security scan: {reason}",
+                       type_="file-blocked", title="File Blocked")
+
+    await _snapshot_version(
+        db, doc=doc, actor=ctx.user_id,
+        note=f"before restore of v{v.version_no}",
+    )
+    org_dir = _storage_root() / ctx.org_id
+    ext = Path(doc.name).suffix.lower()
+    stored = org_dir / f"{doc.id}{ext}"
+    stored.write_bytes(data)
+
+    doc.storage_path = str(stored)
+    doc.size_bytes = len(data)
+    doc.checksum_sha256 = hashlib.sha256(data).hexdigest()
+    doc.scan_status = scan_status
+    doc.extracted_text = _extract_text(doc.name, data)
+    doc.version_no = (doc.version_no or 1) + 1
+    if ext in (".xlsx", ".xls", ".csv"):
+        parsed = sheets_engine.parse_workbook(data, ext)
+        doc.sheet_data = (
+            json.dumps(parsed, ensure_ascii=False) if parsed else None
+        )
+
+    await record_audit(
+        db, organization_id=ctx.org_id, action="doc.version.restore",
+        actor_user_id=ctx.user_id, entity="document", entity_id=doc.id,
+        detail={"name": doc.name, "restored_from": v.version_no,
+                "version_no": doc.version_no},
+    )
+    await db.commit()
+    out = _doc_dict(doc)
+    out["restored"] = True
+    out["restored_from"] = v.version_no
+    out["scan_reason"] = reason
     return out
 
 
@@ -500,6 +766,31 @@ async def _get_folder(db: DbSession, org_id: str, folder_id: str) -> DocumentFol
     return folder
 
 
+# ---------------------------------------------------------- folder ACL guards
+async def _require_view(db, ctx, folder_id: str | None) -> None:
+    """403 when a restricted folder hides its content from this user."""
+    if not folder_id:
+        return
+    folder = await _get_folder(db, ctx.org_id, folder_id)
+    if not await fa.can_view_folder(
+        db, folder, org_id=ctx.org_id, user_id=ctx.user_id, role=ctx.role,
+    ):
+        raise Forbidden("This folder is not shared with you.")
+
+
+async def _require_manage(db, ctx, folder_id: str | None) -> None:
+    """403 when the user lacks a 'manage' share on a restricted folder."""
+    if not folder_id:
+        return
+    folder = await _get_folder(db, ctx.org_id, folder_id)
+    if not await fa.can_manage_folder(
+        db, folder, org_id=ctx.org_id, user_id=ctx.user_id, role=ctx.role,
+    ):
+        raise Forbidden(
+            "This folder is restricted — a 'manage' share is required."
+        )
+
+
 async def _folder_depth(db: DbSession, folder: DocumentFolder) -> int:
     depth, current = 1, folder
     while current.parent_id:
@@ -551,7 +842,20 @@ async def list_folders(ctx: ViewDep, db: DbSession) -> list[dict]:
             .order_by(func.lower(DocumentFolder.name))
         )
     ).all()
-    return [_folder_dict(f) for f in rows]
+    # folder sharing: folders the user has no view access to are hidden
+    # (including whole subtrees of a restricted ancestor).
+    visible = await fa.visible_folder_ids(
+        db, org_id=ctx.org_id, user_id=ctx.user_id, role=ctx.role,
+    )
+    if visible is not None:
+        rows = [f for f in rows if f.id in visible]
+    shared = await fa.shared_folder_ids(db, ctx.org_id)
+    out = []
+    for f in rows:
+        item = _folder_dict(f)
+        item["restricted"] = f.id in shared
+        out.append(item)
+    return out
 
 
 @router.post("/folders", status_code=201)
@@ -585,6 +889,7 @@ async def update_folder(
     ctx: ManageDep, db: DbSession, folder_id: str, body: FolderUpdateIn,
 ) -> dict:
     folder = await _get_folder(db, ctx.org_id, folder_id)
+    await _require_manage(db, ctx, folder.id)
 
     if "name" in body.model_fields_set and body.name is not None:
         name = _clean_folder_name(body.name)
@@ -598,6 +903,7 @@ async def update_folder(
             if body.parent_id == folder.id:
                 raise ValidationFailed("A folder cannot live inside itself.")
             new_parent = await _get_folder(db, ctx.org_id, body.parent_id)
+            await _require_manage(db, ctx, new_parent.id)
             if await _inside(db, folder.id, new_parent):
                 raise ValidationFailed(
                     "Cannot move a folder into its own subfolder."
@@ -630,6 +936,7 @@ async def delete_folder(
     and their files are promoted to the root.
     """
     folder = await _get_folder(db, ctx.org_id, folder_id)
+    await _require_manage(db, ctx, folder.id)
 
     all_ids = [folder.id]
     i = 0
@@ -675,6 +982,12 @@ async def delete_folder(
         .values(folder_id=None)
     )
     await db.execute(
+        sa_delete(DocumentFolderShare).where(
+            DocumentFolderShare.organization_id == ctx.org_id,
+            DocumentFolderShare.folder_id.in_(all_ids),
+        )
+    )
+    await db.execute(
         sa_delete(DocumentFolder).where(
             DocumentFolder.organization_id == ctx.org_id,
             DocumentFolder.id.in_(all_ids),
@@ -696,6 +1009,135 @@ async def delete_folder(
     }
 
 
+# ------------------------------------------------------ folder sharing (ACL)
+class ShareIn(BaseModel):
+    user_email: str = Field(min_length=3, max_length=320)
+    permission: str = "view"  # view | manage
+
+
+def _share_dict(s: DocumentFolderShare, email: str | None) -> dict:
+    return {
+        "id": s.id, "folder_id": s.folder_id, "user_id": s.user_id,
+        "user_email": email, "permission": s.permission,
+        "created_at": s.created_at.isoformat() if s.created_at else None,
+    }
+
+
+async def _share_member(db, org_id: str, email: str) -> User:
+    """Resolve an email to a member of this org (honest 422 otherwise)."""
+    user = await db.scalar(
+        select(User)
+        .join(Membership, Membership.user_id == User.id)
+        .where(
+            User.email == email.strip().lower(),
+            Membership.organization_id == org_id,
+        )
+    )
+    if user is None:
+        raise ValidationFailed(
+            "That person is not a member of this organization."
+        )
+    return user
+
+
+@router.get("/folders/{folder_id}/shares")
+async def list_folder_shares(
+    folder_id: str, ctx: ManageDep, db: DbSession,
+) -> dict:
+    folder = await _get_folder(db, ctx.org_id, folder_id)
+    await _require_manage(db, ctx, folder.id)
+    rows = (
+        await db.scalars(
+            select(DocumentFolderShare).where(
+                DocumentFolderShare.folder_id == folder.id,
+                DocumentFolderShare.organization_id == ctx.org_id,
+            ).order_by(DocumentFolderShare.created_at)
+        )
+    ).all()
+    shares = []
+    for s in rows:
+        user = await db.get(User, s.user_id)
+        shares.append(_share_dict(s, user.email if user else None))
+    return {
+        "folder": {**_folder_dict(folder), "restricted": True},
+        "shares": shares,
+    }
+
+
+@router.post("/folders/{folder_id}/shares", status_code=201)
+async def add_folder_share(
+    folder_id: str, ctx: ManageDep, db: DbSession, body: ShareIn,
+) -> dict:
+    """Share a folder with an org member (first share RESTRICTS the folder)."""
+    folder = await _get_folder(db, ctx.org_id, folder_id)
+    await _require_manage(db, ctx, folder.id)
+    if body.permission not in fa.SHARE_PERMISSIONS:
+        raise ValidationFailed(
+            "permission must be 'view' or 'manage'."
+        )
+    user = await _share_member(db, ctx.org_id, body.user_email)
+
+    existing = await db.scalar(
+        select(DocumentFolderShare).where(
+            DocumentFolderShare.folder_id == folder.id,
+            DocumentFolderShare.user_id == user.id,
+        )
+    )
+    if existing is not None:
+        existing.permission = body.permission  # re-share → update the level
+        await record_audit(
+            db, organization_id=ctx.org_id, action="doc.folder.share.update",
+            actor_user_id=ctx.user_id, entity="document_folder",
+            entity_id=folder.id,
+            detail={"user_id": user.id, "permission": body.permission},
+        )
+        await db.commit()
+        return _share_dict(existing, user.email)
+
+    share = DocumentFolderShare(
+        id=str(uuid.uuid4()), folder_id=folder.id,
+        organization_id=ctx.org_id, user_id=user.id,
+        permission=body.permission, created_by=ctx.user_id,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(share)
+    await record_audit(
+        db, organization_id=ctx.org_id, action="doc.folder.share",
+        actor_user_id=ctx.user_id, entity="document_folder",
+        entity_id=folder.id,
+        detail={"user_id": user.id, "permission": body.permission},
+    )
+    await db.commit()
+    return _share_dict(share, user.email)
+
+
+@router.delete("/folders/{folder_id}/shares/{share_id}")
+async def remove_folder_share(
+    folder_id: str, share_id: str, ctx: ManageDep, db: DbSession,
+) -> dict:
+    """Revoke one share. Removing the LAST share re-opens the folder."""
+    folder = await _get_folder(db, ctx.org_id, folder_id)
+    await _require_manage(db, ctx, folder.id)
+    share = await db.scalar(
+        select(DocumentFolderShare).where(
+            DocumentFolderShare.id == share_id,
+            DocumentFolderShare.folder_id == folder.id,
+            DocumentFolderShare.organization_id == ctx.org_id,
+        )
+    )
+    if share is None:
+        raise NotFound("Share")
+    await db.delete(share)
+    await record_audit(
+        db, organization_id=ctx.org_id, action="doc.folder.unshare",
+        actor_user_id=ctx.user_id, entity="document_folder",
+        entity_id=folder.id,
+        detail={"share_id": share_id, "user_id": share.user_id},
+    )
+    await db.commit()
+    return {"deleted": True}
+
+
 @router.get("/{doc_id}/download")
 async def download_document(doc_id: str, ctx: ViewDep, db: DbSession) -> FileResponse:
     d = await db.scalar(
@@ -707,6 +1149,7 @@ async def download_document(doc_id: str, ctx: ViewDep, db: DbSession) -> FileRes
     )
     if not d:
         raise NotFound("Document")
+    await _require_view(db, ctx, d.folder_id)
     path = Path(d.storage_path)
     if not path.exists():
         raise NotFound("File content")
@@ -727,6 +1170,7 @@ async def get_document(doc_id: str, ctx: ViewDep, db: DbSession) -> dict:
     )
     if not d:
         raise NotFound("Document")
+    await _require_view(db, ctx, d.folder_id)
     out = _doc_dict(d)
     out["extracted_text"] = (d.extracted_text or "")[:20_000]
     out["checksum_sha256"] = d.checksum_sha256
@@ -752,6 +1196,7 @@ async def update_document(
     )
     if not d:
         raise NotFound("Document")
+    await _require_manage(db, ctx, d.folder_id)  # write to a file inside a folder
 
     if "name" in body.model_fields_set and body.name is not None:
         clean = body.name.strip()
@@ -764,6 +1209,7 @@ async def update_document(
     if "folder_id" in body.model_fields_set:
         if body.folder_id:
             await _get_folder(db, ctx.org_id, body.folder_id)
+            await _require_manage(db, ctx, body.folder_id)  # target folder
             d.folder_id = body.folder_id
         else:
             d.folder_id = None
@@ -789,6 +1235,7 @@ async def preview_document(doc_id: str, ctx: ViewDep, db: DbSession) -> dict:
     )
     if not d:
         raise NotFound("Document")
+    await _require_view(db, ctx, d.folder_id)
     if not d.sheet_data:
         raise AppError(
             409, "No sheet preview for this file "
@@ -813,6 +1260,7 @@ async def delete_document(doc_id: str, ctx: ManageDep, db: DbSession) -> dict:
     )
     if not d or d.deleted_at:
         raise NotFound("Document")
+    await _require_manage(db, ctx, d.folder_id)
 
     # Deletion of stored files is approval-gated unless an admin/owner does it
     if not has_permission(ctx.role, "doc.delete"):

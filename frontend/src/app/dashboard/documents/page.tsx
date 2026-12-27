@@ -27,13 +27,48 @@ type Doc = {
   has_text: boolean;
   folder_id: string | null;
   has_sheet: boolean;
+  version_no: number;
   created_at: string | null;
+};
+
+type VersionItem = {
+  id: string | null;
+  version_no: number;
+  size_bytes: number;
+  scan_status: string;
+  note: string | null;
+  created_at: string | null;
+  is_current: boolean;
+};
+
+type VersionsState = {
+  docId: string;
+  name: string;
+  current: number;
+  items: VersionItem[];
 };
 
 type Folder = {
   id: string;
   name: string;
   parent_id: string | null;
+  restricted?: boolean; // has at least one share row (folder ACL)
+};
+
+type ShareItem = {
+  id: string;
+  folder_id: string;
+  user_id: string;
+  user_email: string | null;
+  permission: "view" | "manage";
+  created_at: string | null;
+};
+
+type ShareState = {
+  folderId: string;
+  name: string;
+  shares: ShareItem[];
+  loading: boolean;
 };
 
 type SheetPreview = {
@@ -115,6 +150,10 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
     open: false, path: null, parent: null, entries: [], loading: false,
     picked: null,
   });
+  const [versions, setVersions] = useState<VersionsState | null>(null);
+  const [share, setShare] = useState<ShareState | null>(null);
+  const [shareEmail, setShareEmail] = useState("");
+  const [sharePerm, setSharePerm] = useState<"view" | "manage">("view");
   const [preview, setPreview] = useState<{ name: string; data: SheetPreview } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -344,6 +383,144 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
     }
   }
 
+  // ---- file versioning
+  async function loadVersions(docId: string) {
+    const data = await api<{ name: string; current_version: number; items: VersionItem[] }>(
+      `/documents/${docId}/versions`,
+    );
+    setVersions({
+      docId,
+      name: data.name,
+      current: data.current_version,
+      items: Array.isArray(data.items) ? data.items : [],
+    });
+  }
+
+  async function openVersions(d: Doc) {
+    try {
+      await loadVersions(d.id);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Cannot load versions");
+    }
+  }
+
+  async function downloadVersion(v: VersionItem) {
+    if (!versions || !v.id) return;
+    try {
+      const { tokens } = await import("@/lib/api");
+      const base =
+        process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
+      const res = await fetch(
+        `${base}/documents/${versions.docId}/versions/${v.id}/download`,
+        { headers: { Authorization: `Bearer ${tokens.access ?? ""}` } },
+      );
+      if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `v${v.version_no}_${versions.name}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Download failed");
+    }
+  }
+
+  async function restoreVersion(v: VersionItem) {
+    if (!versions || !v.id) return;
+    if (
+      !confirm(
+        `Restore v${v.version_no}? Current content stays safe in history.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api<{ restored: boolean; version_no: number }>(
+        `/documents/${versions.docId}/versions/${v.id}/restore`,
+        { method: "POST" },
+      );
+      setNote(
+        res.restored
+          ? `↩ Restored v${v.version_no} — file is now v${res.version_no}.`
+          : "Already the current content — nothing changed.",
+      );
+      await loadVersions(versions.docId);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Restore failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // ---- folder sharing (ACL): first share restricts the folder, last
+  // revoked share re-opens it. view = read inside, manage = also write.
+  async function fetchShares(folderId: string, name: string): Promise<ShareState> {
+    const data = await api<{ shares: ShareItem[] }>(
+      `/documents/folders/${folderId}/shares`,
+    );
+    return {
+      folderId,
+      name,
+      shares: Array.isArray(data.shares) ? data.shares : [],
+      loading: false,
+    };
+  }
+
+  async function openShares(f: Folder) {
+    setShare({ folderId: f.id, name: f.name, shares: [], loading: true });
+    try {
+      setShare(await fetchShares(f.id, f.name));
+    } catch (err) {
+      setShare(null);
+      setError(err instanceof ApiError ? err.message : "Cannot load shares");
+    }
+  }
+
+  async function addShare() {
+    if (!share || !shareEmail.trim() || busy) return;
+    setBusy(true);
+    try {
+      await api(`/documents/folders/${share.folderId}/shares`, {
+        method: "POST",
+        json: {
+          user_email: shareEmail.trim().toLowerCase(),
+          permission: sharePerm,
+        },
+      });
+      setNote(
+        `🔒 "${share.name}" shared with ${shareEmail.trim()} (${sharePerm}).`,
+      );
+      setShareEmail("");
+      setShare(await fetchShares(share.folderId, share.name));
+      await load(); // refresh the restricted badges
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Share failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revokeShare(shareId: string) {
+    if (!share || busy) return;
+    setBusy(true);
+    try {
+      await api(`/documents/folders/${share.folderId}/shares/${shareId}`, {
+        method: "DELETE",
+      });
+      setNote(`🔓 Access revoked — "${share.name}" updated.`);
+      setShare(await fetchShares(share.folderId, share.name));
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Revoke failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function remove(id: string) {
     if (!confirm("Delete this document?")) return;
     try {
@@ -504,9 +681,24 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
                   title={f.name}
                 >
                   📁 {f.name}
+                  {f.restricted && (
+                    <span
+                      className="ml-1 text-xs"
+                      title="Restricted folder — shared with specific people only"
+                    >
+                      🔒
+                    </span>
+                  )}
                 </button>
                 {canUpload && (
                   <span className="hidden shrink-0 gap-1 group-hover:flex">
+                    <button
+                      onClick={() => void openShares(f)}
+                      title="Share this folder (view / manage)"
+                      className="px-1 text-xs text-zinc-500 hover:text-white"
+                    >
+                      👥
+                    </button>
                     <button
                       onClick={() => void renameFolder(f)}
                       title="Rename folder"
@@ -597,6 +789,15 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
                   <div className="mt-3 flex items-center justify-between text-xs">
                     <span className="text-jx-muted">{fmtDateTime(d.created_at)}</span>
                     <span className="flex gap-2">
+                      {(d.version_no ?? 1) > 1 && (
+                        <button
+                          onClick={() => void openVersions(d)}
+                          className="font-semibold text-amber-400 hover:text-amber-300"
+                          title="Version history"
+                        >
+                          v{d.version_no}
+                        </button>
+                      )}
                       {d.has_sheet && (
                         <button
                           onClick={() => void openPreview(d)}
@@ -832,6 +1033,196 @@ function FilesTab({ canUpload, canDelete }: { canUpload: boolean; canDelete: boo
                   {busy ? "Scanning…" : "⬇ Take into File Room"}
                 </Button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --------------------------------------------- version history */}
+      {versions && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setVersions(null)}
+          role="dialog"
+          aria-label={`Version history of ${versions.name}`}
+        >
+          <div
+            className="max-h-[80vh] w-full max-w-2xl overflow-auto rounded-xl border border-zinc-600 bg-zinc-900 p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="truncate font-semibold text-white">
+                🕘 {versions.name} — version history
+              </div>
+              <Button variant="ghost" onClick={() => setVersions(null)}>
+                Close
+              </Button>
+            </div>
+            <table className="min-w-full text-xs">
+              <thead>
+                <tr className="bg-zinc-500/30 text-left text-zinc-200">
+                  <th className="border border-zinc-700 px-2 py-1">Version</th>
+                  <th className="border border-zinc-700 px-2 py-1">When</th>
+                  <th className="border border-zinc-700 px-2 py-1">Size</th>
+                  <th className="border border-zinc-700 px-2 py-1">Note</th>
+                  <th className="border border-zinc-700 px-2 py-1">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {versions.items.map((v) => (
+                  <tr
+                    key={`${v.version_no}-${v.id ?? "current"}`}
+                    className={v.is_current ? "bg-zinc-500/20" : "odd:bg-zinc-800/40"}
+                  >
+                    <td className="border border-zinc-700 px-2 py-1 text-zinc-200">
+                      v{v.version_no}
+                      {v.is_current && (
+                        <span className="ml-1 rounded bg-emerald-500/20 px-1 text-emerald-300">
+                          current
+                        </span>
+                      )}
+                    </td>
+                    <td className="border border-zinc-700 px-2 py-1 text-zinc-300">
+                      {fmtDateTime(v.created_at)}
+                    </td>
+                    <td className="border border-zinc-700 px-2 py-1 text-zinc-300">
+                      {fmtBytes(v.size_bytes)}
+                    </td>
+                    <td className="border border-zinc-700 px-2 py-1 text-zinc-400">
+                      {v.note ?? "—"}
+                    </td>
+                    <td className="border border-zinc-700 px-2 py-1">
+                      <span className="flex gap-2">
+                        {!v.is_current && v.id && (
+                          <>
+                            <button
+                              onClick={() => void downloadVersion(v)}
+                              className="text-zinc-400 hover:text-zinc-200"
+                            >
+                              Download
+                            </button>
+                            <button
+                              onClick={() => void restoreVersion(v)}
+                              className="text-amber-400 hover:text-amber-300"
+                            >
+                              Restore
+                            </button>
+                          </>
+                        )}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="mt-2 text-xs text-jx-muted">
+              Restores are append-only: the current content is snapshotted
+              first, so nothing is ever lost.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* -------------------------------------------------- folder sharing */}
+      {share && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setShare(null)}
+          role="dialog"
+          aria-label={`Share ${share.name}`}
+        >
+          <div
+            className="max-h-[80vh] w-full max-w-lg overflow-auto rounded-xl border border-zinc-600 bg-zinc-900 p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="truncate font-semibold text-white">
+                🔒 Share &quot;{share.name}&quot;
+              </div>
+              <Button variant="ghost" onClick={() => setShare(null)}>
+                Close
+              </Button>
+            </div>
+
+            <p className="mb-3 text-xs text-jx-muted">
+              The first share makes this folder <b>restricted</b>: everyone
+              else (including Jarvis on their behalf) stops seeing it until
+              shared. Removing the last share re-opens it. Admins always see
+              everything.
+            </p>
+
+            {/* current shares */}
+            {share.loading ? (
+              <Spinner label="Loading shares" />
+            ) : share.shares.length === 0 ? (
+              <p className="mb-3 rounded-lg border border-zinc-700 p-3 text-xs text-jx-muted">
+                Not shared yet — open to every member of your organization.
+              </p>
+            ) : (
+              <ul className="mb-3 space-y-2">
+                {share.shares.map((s) => (
+                  <li
+                    key={s.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-zinc-700 p-2 text-sm"
+                  >
+                    <span className="min-w-0 truncate text-zinc-200">
+                      {s.user_email ?? s.user_id}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-xs ${
+                          s.permission === "manage"
+                            ? "bg-amber-500/20 text-amber-300"
+                            : "bg-zinc-500/30 text-zinc-300"
+                        }`}
+                      >
+                        {s.permission}
+                      </span>
+                      <button
+                        onClick={() => void revokeShare(s.id)}
+                        disabled={busy}
+                        className="text-xs text-red-400 hover:text-red-300 disabled:opacity-50"
+                      >
+                        Revoke
+                      </button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {/* add a share */}
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="min-w-44 flex-1">
+                <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-jx-muted">
+                  Member email
+                </span>
+                <input
+                  type="email"
+                  className="jx-input !py-1.5 !text-sm"
+                  placeholder="teammate@company.com"
+                  value={shareEmail}
+                  onChange={(e) => setShareEmail(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void addShare();
+                  }}
+                  aria-label="Member email to share with"
+                />
+              </div>
+              <select
+                className="jx-input !w-auto !py-1.5 !text-sm"
+                value={sharePerm}
+                onChange={(e) =>
+                  setSharePerm(e.target.value as "view" | "manage")
+                }
+                aria-label="Share permission"
+              >
+                <option value="view">view (read only)</option>
+                <option value="manage">manage (read + write)</option>
+              </select>
+              <Button onClick={() => void addShare()} disabled={busy}>
+                {busy ? "Working…" : "Share"}
+              </Button>
             </div>
           </div>
         </div>

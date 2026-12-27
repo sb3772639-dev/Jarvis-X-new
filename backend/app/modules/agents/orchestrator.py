@@ -941,10 +941,19 @@ async def t_list_tickets(ctx: ToolContext, status: str | None = "open",
 async def t_list_documents(ctx: ToolContext, limit: int = 20) -> list[dict]:
     from app.models.documents import Document
 
-    rows = (await ctx.db.scalars(
-        select(Document).where(Document.organization_id == ctx.org_id,
+    from app.services import folder_access as _fa
+
+    q = select(Document).where(Document.organization_id == ctx.org_id,
                                Document.deleted_at.is_(None))
-        .order_by(Document.created_at.desc()).limit(min(limit, 50))
+    # folder sharing: hide files in restricted folders this user can't see
+    visible = await _fa.visible_folder_ids(
+        ctx.db, org_id=ctx.org_id, user_id=ctx.user_id, role=ctx.role,
+    )
+    if visible is not None:
+        q = q.where((Document.folder_id.is_(None))
+                    | (Document.folder_id.in_(visible)))
+    rows = (await ctx.db.scalars(
+        q.order_by(Document.created_at.desc()).limit(min(limit, 50))
     )).all()
     return [{"id": d.id, "name": d.name, "category": d.category, "size": d.size_bytes}
             for d in rows]
@@ -958,16 +967,23 @@ async def t_list_documents(ctx: ToolContext, limit: int = 20) -> list[dict]:
 async def t_search_documents(ctx: ToolContext, query: str) -> list[dict]:
     from app.models.documents import Document
 
+    from app.services import folder_access as _fa
+
     like = f"%{query}%"
-    rows = (await ctx.db.scalars(
-        select(Document).where(
-            Document.organization_id == ctx.org_id,
-            Document.deleted_at.is_(None),
-            (Document.name.ilike(like))
-            | (Document.extracted_text.ilike(like))
-            | (Document.sheet_data.ilike(like)),
-        ).limit(10)
-    )).all()
+    q = select(Document).where(
+        Document.organization_id == ctx.org_id,
+        Document.deleted_at.is_(None),
+        (Document.name.ilike(like))
+        | (Document.extracted_text.ilike(like))
+        | (Document.sheet_data.ilike(like)),
+    )
+    visible = await _fa.visible_folder_ids(
+        ctx.db, org_id=ctx.org_id, user_id=ctx.user_id, role=ctx.role,
+    )
+    if visible is not None:
+        q = q.where((Document.folder_id.is_(None))
+                    | (Document.folder_id.in_(visible)))
+    rows = (await ctx.db.scalars(q.limit(10))).all()
     return [{"id": d.id, "name": d.name, "category": d.category} for d in rows]
 
 
@@ -979,11 +995,19 @@ async def t_search_documents(ctx: ToolContext, query: str) -> list[dict]:
 async def t_list_folders(ctx: ToolContext) -> list[dict]:
     from app.models.documents import Document, DocumentFolder
 
+    from app.services import folder_access as _fa
+
     folders = (await ctx.db.scalars(
         select(DocumentFolder)
         .where(DocumentFolder.organization_id == ctx.org_id)
         .order_by(DocumentFolder.name)
     )).all()
+    # folder sharing: the agent only sees what its user may see
+    visible = await _fa.visible_folder_ids(
+        ctx.db, org_id=ctx.org_id, user_id=ctx.user_id, role=ctx.role,
+    )
+    if visible is not None:
+        folders = [f for f in folders if f.id in visible]
     if not folders:
         return []
     # file counts per folder in one query
@@ -1028,6 +1052,8 @@ async def t_read_document(ctx: ToolContext, name: str,
 
     from app.models.documents import Document
 
+    from app.services import folder_access as _fa
+
     q = select(Document).where(
         Document.organization_id == ctx.org_id,
         Document.deleted_at.is_(None),
@@ -1036,9 +1062,17 @@ async def t_read_document(ctx: ToolContext, name: str,
         q = q.where(Document.id == id)
     else:
         q = q.where(Document.name.ilike(f"%{name}%"))
+    visible = await _fa.visible_folder_ids(
+        ctx.db, org_id=ctx.org_id, user_id=ctx.user_id, role=ctx.role,
+    )
+    if visible is not None:
+        q = q.where((Document.folder_id.is_(None))
+                    | (Document.folder_id.in_(visible)))
     doc = await ctx.db.scalar(q.order_by(Document.created_at.desc()))
     if doc is None:
-        return {"found": False, "hint": "No such document — try search_documents."}
+        return {"found": False,
+                "hint": "No such document (or it is in a folder not "
+                        "shared with you) — try search_documents."}
 
     out: dict = {"found": True, "id": doc.id, "name": doc.name,
                  "category": doc.category, "scan_status": doc.scan_status}
