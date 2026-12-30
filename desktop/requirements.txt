@@ -1,0 +1,10 @@
+# JARVIS X — desktop agent core (agent.py)
+#
+# The agent core (policy guard, approval gate, app inventory, file guards)
+# uses ONLY the Python standard library + the local `locks.py` module.
+# Nothing to install here — `pip install -r requirements.txt` is a no-op
+# by design, so `python agent.py --self-test` runs on any machine with
+# Python 3.10+.
+#
+# The voice listener (voice.py) needs audio/ML packages — see
+# requirements-voice.txt (installed in the backend venv on this machine).

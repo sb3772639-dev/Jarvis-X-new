@@ -38,7 +38,33 @@ jobs:
           # Tests override these too; set here so a stray .env can't slow CI.
           RATE_LIMIT_PER_MINUTE: "1000000"
           AI_PROVIDER: "offline"
-        run: pytest -q
+        # On failure, surface WHICH tests failed as public annotations + a
+        # step summary (raw logs need a signed-in admin to view).
+        run: |
+          set -o pipefail
+          status=0
+          pytest -q --tb=line 2>&1 | tee pytest_out.txt || status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            fails=$(grep -E '^(FAILED|ERROR)' pytest_out.txt | head -8)
+            {
+              echo "### Backend pytest failed (exit $status)"
+              echo '```'
+              grep -E '^(FAILED|ERROR)' pytest_out.txt | head -40 || true
+              echo '```'
+              echo '### Last 30 lines'
+              echo '```'
+              tail -n 30 pytest_out.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$fails" ]; then
+              while IFS= read -r line; do
+                [ -n "$line" ] && echo "::error::$line"
+              done <<< "$fails"
+            else
+              echo "::error::pytest exit $status: $(tail -n 5 pytest_out.txt | tr '\n' ' ')"
+            fi
+          fi
+          exit "$status"
 
   frontend-build:
     name: Frontend production build

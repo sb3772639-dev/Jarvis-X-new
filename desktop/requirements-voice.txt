@@ -1,0 +1,17 @@
+# JARVIS X — desktop voice listener extras (voice.py / whatsapp.py)
+#
+# Install into the SAME venv the backend uses (the listener runs with it):
+#   backend\.venv\Scripts\python -m pip install -r desktop\requirements-voice.txt
+#
+# Versions below match the ones verified on this machine (self-test 6/6).
+# Offline wake word ("Hey Jarvis") = openWakeWord + onnxruntime (pulled
+# as its dependency). Transcription = free Google Web Speech API (needs
+# internet; see docs/KNOWN_GAPS.md #15 for the honesty notes).
+
+numpy>=1.26               # audio buffers / DSP
+PyAudio>=0.2.14           # microphone capture + playback
+openWakeWord>=0.6.0       # local wake-word model (offline)
+SpeechRecognition>=3.18   # Google Web Speech STT (free, online)
+keyboard>=0.13            # global hotkeys (F8 / Ctrl+Alt+T / Ctrl+Alt+M)
+pystray>=0.19             # system tray icon
+pillow>=10.0              # tray icon rendering
