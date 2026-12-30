@@ -68,6 +68,12 @@ class AcceptInviteIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=255)
 
 
+class InviteInfoOut(BaseModel):
+    email: str
+    role: str
+    organization: str | None = None
+
+
 class MfaCodeIn(BaseModel):
     code: str = Field(min_length=6, max_length=8)
 
@@ -409,6 +415,27 @@ async def logout(ctx: CurrentUserDep, db: DbSession) -> dict:
 
 
 # ------------------------------------------------------------------ invitations
+@router.get("/invite-info", response_model=InviteInfoOut)
+async def invite_info(token: str, request: Request, db: DbSession) -> InviteInfoOut:
+    """Validate an invite token early so /invite can show WHO was invited.
+
+    Public by design (the invitee has no account yet) — returns only what
+    the invite itself carries: email, role, organization name.
+    """
+    limit_auth(request)
+    try:
+        payload = decode_token(token, "invite")
+    except pyjwt.PyJWTError:
+        raise Unauthorized("Invitation invalid or expired.")
+    org = await db.scalar(
+        select(Organization).where(Organization.id == payload["org"]))
+    return InviteInfoOut(
+        email=payload["sub"].lower(),
+        role=payload.get("role", "employee"),
+        organization=org.name if org else None,
+    )
+
+
 @router.post("/accept-invite")
 async def accept_invite(body: AcceptInviteIn, request: Request, db: DbSession) -> TokenOut:
     limit_auth(request)

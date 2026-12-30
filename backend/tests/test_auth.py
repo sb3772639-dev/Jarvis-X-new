@@ -106,3 +106,27 @@ async def test_mfa_full_cycle(client, owner):
     code3 = pyotp.TOTP(secret).now()
     await client.post("/api/v1/auth/mfa/disable",
                       json={"code": code3}, headers=owner["headers"])
+
+
+# ------------------------------------------------------- invite accept (UI flow)
+async def test_invite_info_returns_invite_details(client, owner):
+    """GET /auth/invite-info - /invite page early validation (public)."""
+    r = await client.post("/api/v1/orgs/members/invite", json={
+        "email": "invitee-info@example.com", "role": "viewer",
+    }, headers=owner["headers"])
+    assert r.status_code in (200, 201), r.text
+    token = r.json()["invite_token"]
+
+    r = await client.get("/api/v1/auth/invite-info",
+                         params={"token": token})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["email"] == "invitee-info@example.com"
+    assert body["role"] == "viewer"
+    assert body["organization"] == owner["org_name"]
+
+
+async def test_invite_info_rejects_garbage_token(client):
+    r = await client.get("/api/v1/auth/invite-info",
+                         params={"token": "not-a-jwt"})
+    assert r.status_code == 401, r.text
