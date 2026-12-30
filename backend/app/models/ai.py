@@ -61,6 +61,10 @@ class MemoryEntry(Base):
     key: Mapped[str] = mapped_column(String(255))
     value: Mapped[str] = mapped_column(Text)
     importance: Mapped[int] = mapped_column(Integer, default=5)  # 1-10
+    # Optional semantic embedding (JSON float vector) for memory recall.
+    # NULL when no embedding provider is configured — recall then falls
+    # back to honest keyword matching, never a fake vector.
+    embedding: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

@@ -25,6 +25,14 @@ type MemoryItem = {
   updated_at: string | null;
 };
 
+type RecallResult = {
+  query: string;
+  mode: string; // "semantic" | "keyword"
+  note: string | null;
+  embedded: string; // e.g. "12/40"
+  results: (MemoryItem & { score: number })[];
+};
+
 function errText(e: unknown): string {
   if (e instanceof ApiError) return e.detail || `Failed (${e.status})`;
   return e instanceof Error ? e.message : "Something went wrong";
@@ -41,6 +49,11 @@ export default function MemoryPage() {
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
   const [kind, setKind] = useState("preference");
+
+  const [recallQ, setRecallQ] = useState("");
+  const [recallBusy, setRecallBusy] = useState(false);
+  const [recallError, setRecallError] = useState("");
+  const [recallRes, setRecallRes] = useState<RecallResult | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -73,6 +86,7 @@ export default function MemoryPage() {
       );
       setKey("");
       setValue("");
+      setRecallRes(null); // stored set changed — scores would be stale
       await load();
     } catch (e) {
       setError(errText(e));
@@ -89,11 +103,32 @@ export default function MemoryPage() {
     try {
       await api(`/ai/memory/${id}`, { method: "DELETE" });
       setNotice(`"${k}" delete ho gaya.`);
+      setRecallRes(null); // results may reference the deleted entry
       await load();
     } catch (e) {
       setError(errText(e));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function searchRecall(e: React.FormEvent) {
+    e.preventDefault();
+    const q = recallQ.trim();
+    if (!q) return;
+    setRecallBusy(true);
+    setRecallError("");
+    try {
+      setRecallRes(
+        await api<RecallResult>(
+          `/ai/memory/recall?q=${encodeURIComponent(q)}&limit=5`,
+        ),
+      );
+    } catch (err) {
+      setRecallError(errText(err));
+      setRecallRes(null);
+    } finally {
+      setRecallBusy(false);
     }
   }
 
@@ -154,6 +189,70 @@ export default function MemoryPage() {
           Ek hi key dobara save karne se purani value update ho jati hai —
           koi duplicate nahi banta.
         </p>
+      </Card>
+
+      <Card>
+        <h3 className="mb-3 font-bold">Recall (semantic search)</h3>
+        <form onSubmit={searchRecall} className="flex flex-wrap gap-2">
+          <Input
+            placeholder="Jarvis yaad kya rakhta hai… (e.g. report kab bhejna?)"
+            value={recallQ}
+            onChange={(e) => setRecallQ(e.target.value)}
+            className="!w-80"
+          />
+          <div className="flex items-end">
+            <Button type="submit" disabled={recallBusy || !recallQ.trim()}>
+              {recallBusy ? "Searching…" : "Search memory"}
+            </Button>
+          </div>
+        </form>
+        {recallError ? (
+          <div className="mt-2">
+            <ErrorNote message={recallError} />
+          </div>
+        ) : null}
+        {recallRes ? (
+          <div className="mt-3 space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-jx-muted">
+              <Badge
+                status={recallRes.mode === "semantic" ? "success" : "info"}
+                label={recallRes.mode}
+              />
+              <span>embedded {recallRes.embedded}</span>
+            </div>
+            {recallRes.note ? (
+              <p className="text-xs text-jx-muted">{recallRes.note}</p>
+            ) : null}
+            {recallRes.results.length === 0 ? (
+              <EmptyState
+                title="Koi match nahi"
+                hint="Doosra sawaal ya keyword try karo."
+              />
+            ) : (
+              <div className="space-y-2">
+                {recallRes.results.map((m) => (
+                  <div
+                    key={m.id}
+                    className="rounded-lg border border-white/10 p-3"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-sm font-semibold text-zinc-300">
+                        {m.key}
+                      </span>
+                      <Badge status="info" label={m.kind} />
+                      <span className="text-[11px] text-jx-muted">
+                        score {m.score}
+                      </span>
+                    </div>
+                    <p className="mt-1 break-words text-sm text-jx-muted">
+                      {m.value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
       </Card>
 
       <Card>

@@ -66,6 +66,9 @@ class Settings(BaseSettings):
     # working tool-calling.
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_fallback_model: str = "gemini-flash-lite-latest"  # on 429/503
+    # Embeddings for semantic memory recall (OpenAI-compatible
+    # /embeddings endpoint, same Google AI Studio key as chat).
+    gemini_embedding_model: str = "text-embedding-004"
 
     # ----- Voice -----
     whisper_model: str = ""

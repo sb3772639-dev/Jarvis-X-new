@@ -1107,6 +1107,11 @@ async def t_read_document(ctx: ToolContext, name: str,
 )
 async def t_record_memory(ctx: ToolContext, key: str, value: str,
                           kind: str = "fact") -> dict:
+    from app.modules.ai.embeddings import dump_embedding, embed_texts
+
+    # Best-effort embedding — recall degrades to keyword without it.
+    vectors = await embed_texts([f"{key}: {value}"])
+    emb = dump_embedding(vectors[0]) if vectors else None
     existing = await ctx.db.scalar(
         select(MemoryEntry).where(
             MemoryEntry.organization_id == ctx.org_id,
@@ -1117,15 +1122,16 @@ async def t_record_memory(ctx: ToolContext, key: str, value: str,
     if existing:
         existing.value = value
         existing.kind = kind
+        existing.embedding = emb  # stale vector would misrank the new value
         existing.updated_at = datetime.now(timezone.utc)
     else:
         ctx.db.add(MemoryEntry(
             id=str(uuid.uuid4()), organization_id=ctx.org_id, user_id=ctx.user_id,
-            kind=kind, key=key[:255], value=value, importance=5,
+            kind=kind, key=key[:255], value=value, importance=5, embedding=emb,
             created_at=datetime.now(timezone.utc),
         ))
     await ctx.db.flush()
-    return {"saved": True, "key": key}
+    return {"saved": True, "key": key, "embedded": emb is not None}
 
 
 @tool(

@@ -17,6 +17,12 @@ from app.core.database import SessionLocal
 from app.core.deps import CurrentUser, DbSession, require_permission
 from app.core.errors import NotFound, ValidationFailed
 from app.modules.agents.orchestrator import SPECIALISTS, route_agent, run_agent
+from app.modules.ai.embeddings import (
+    cosine,
+    dump_embedding,
+    embed_texts,
+    load_embedding,
+)
 from app.modules.ai.language import detect_language
 from app.modules.ai.providers import complete_with_fallback, get_provider
 from app.modules.security.injection_guard import scan as guard_scan
@@ -412,6 +418,10 @@ class MemoryIn(BaseModel):
 
 @router.post("/memory", status_code=201)
 async def upsert_memory(body: MemoryIn, ctx: ChatDep, db: DbSession) -> dict:
+    # Best-effort semantic embedding — a missing key or failed call must
+    # never block saving the memory itself (recall then uses keyword).
+    vectors = await embed_texts([f"{body.key}: {body.value}"])
+    emb = dump_embedding(vectors[0]) if vectors else None
     existing = await db.scalar(
         select(MemoryEntry).where(
             MemoryEntry.organization_id == ctx.org_id,
@@ -422,17 +432,98 @@ async def upsert_memory(body: MemoryIn, ctx: ChatDep, db: DbSession) -> dict:
     if existing:
         existing.value = body.value
         existing.kind = body.kind
+        existing.embedding = emb  # old vector would misrank the new value
         existing.updated_at = datetime.now(timezone.utc)
         await db.commit()
-        return {"id": existing.id, "updated": True}
+        return {"id": existing.id, "updated": True, "embedded": emb is not None}
     m = MemoryEntry(
         id=str(uuid.uuid4()), organization_id=ctx.org_id, user_id=ctx.user_id,
         kind=body.kind, key=body.key, value=body.value, importance=5,
+        embedding=emb,
         created_at=datetime.now(timezone.utc),
     )
     db.add(m)
     await db.commit()
-    return {"id": m.id, "created": True}
+    return {"id": m.id, "created": True, "embedded": emb is not None}
+
+
+@router.get("/memory/recall")
+async def recall_memory(
+    ctx: ChatDep,
+    db: DbSession,
+    q: str = Query(min_length=1, max_length=500),
+    limit: int = Query(default=5, ge=1, le=20),
+) -> dict:
+    """Semantic recall of long-term memory — honest keyword fallback.
+
+    ``mode=semantic`` only when the query could be embedded AND at least
+    one stored entry has an embedding; otherwise ``mode=keyword`` with a
+    note explaining why (no key / nothing embedded yet).
+    """
+    rows = (
+        await db.scalars(
+            select(MemoryEntry)
+            .where(
+                MemoryEntry.organization_id == ctx.org_id,
+                MemoryEntry.user_id == ctx.user_id,
+            )
+            .order_by(
+                MemoryEntry.importance.desc(), MemoryEntry.updated_at.desc()
+            )
+            .limit(100)
+        )
+    ).all()
+
+    vectors = await embed_texts([q])
+    query_vec = vectors[0] if vectors else None
+
+    def _payload(m: MemoryEntry, score: float) -> dict:
+        return {
+            "id": m.id, "kind": m.kind, "key": m.key, "value": m.value,
+            "importance": m.importance, "score": round(score, 4),
+            "updated_at": m.updated_at.isoformat() if m.updated_at else None,
+        }
+
+    note: str | None = None
+    mode = "semantic"
+    scored: list[tuple[float, MemoryEntry]] = []
+
+    if query_vec is not None:
+        scored = [
+            (cosine(query_vec, ev), m)
+            for m in rows
+            if (ev := load_embedding(m.embedding)) is not None
+        ]
+        if not scored:
+            mode = "keyword"
+            note = (
+                "Koi memory abhi embedded nahi hai — GEMINI_API_KEY set karke "
+                "dobara save karein, phir semantic recall chalega."
+            )
+    else:
+        mode = "keyword"
+        note = (
+            "Embeddings not configured (GEMINI_API_KEY empty) — "
+            "keyword recall is used."
+        )
+
+    if mode == "keyword":
+        tokens = [t for t in q.lower().split() if t]
+        for m in rows:
+            hay = f"{m.key} {m.value}".lower()
+            hits = sum(1 for t in tokens if t in hay)
+            if hits:
+                scored.append((hits / max(len(tokens), 1), m))
+
+    scored.sort(key=lambda p: (p[0], p[1].importance), reverse=True)
+    embedded_count = sum(1 for m in rows if load_embedding(m.embedding))
+    return {
+        "query": q,
+        "mode": mode,
+        "note": note,
+        "embedded": f"{embedded_count}/{len(rows)}",
+        "results": [_payload(m, s) for s, m in scored[:limit]],
+    }
 
 
 @router.delete("/memory/{memory_id}")
