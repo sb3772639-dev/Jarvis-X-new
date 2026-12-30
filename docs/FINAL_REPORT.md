@@ -52,7 +52,7 @@ screenshot with 0 console errors). Claims that cannot be proven stay
 | Frontend build | **PASS** | `npm run build` → **EXIT 0** (last recorded run) |
 | Frontend lint | **PASS** | `npx.cmd eslint` → **0 errors, 0 warnings** — burned down from 53 pre-existing problems (verified live 2026-12-23, Phase G) |
 | Frontend unit tests | **PASS** | vitest 5.1.2 + Testing Library installed; **30 tests in 3 files PASS** (`npm.cmd test`, 2026-12-30; incl. 5 invite-page tests) — baseline, coverage still partial |
-| Load baseline | **NOT IMPLEMENTED** | `docs/KNOWN_GAPS.md` #13; Phase G pending |
+| Load baseline | **PASS** (basic) | Locust 2.48.0: 5-user light + 40-user burst, 0 fail, no 429 (2026-12-25, `infra/loadtest/README.md`); multi-machine capacity = NOT IMPLEMENTED (`KNOWN_GAPS` #13) |
 | Documentation | **PASS** (after this phase) | 18 docs in `docs/` (spec §29 asked for 10) — see list below. Note: `docs/MASTER_PLAN.md` §29 still records PARTIAL for the named-docs set; 6 names remain open (§7) |
 | Services running | **PASS** | Verified live 2026-12-22: backend `:8000` `/api/v1/health` → 200; frontend `:3000` → 200; voice listener process running with fresh `voice.log`; Ollama `:11434` → 200 |
 | CI / Docker | **PASS** (CI) / **BLOCKED** (Docker) | GitHub Actions run 49 (`7fc628d`, 2026-12-30): all 3 jobs green — backend pytest, frontend build, desktop self-test. Dockerfiles never built (Docker not installed) — `KNOWN_GAPS` #7 |
@@ -255,9 +255,12 @@ requires a migration head instead of `create_all`.
 - **Lint cleanup:** **DONE** — 53 pre-existing problems (38 errors,
   15 warnings) burned down to **0/0** (2026-12-23) with `npm run build`
   EXIT 0 + 25/25 tests still green.
-- **Load baseline:** NOT IMPLEMENTED — Locust/k6 basic baseline
-  (`KNOWN_GAPS` #13); until then "how many users" has no measured answer
-  and none will be invented.
+- **Load baseline:** **PASS (basic)** — Locust 2.48.0, light 5-user
+  (63 reqs, 0 fail) + 40-user burst (72 reqs, 0 fail, no 429) on
+  2026-12-25 (`infra/loadtest/README.md`). True multi-machine capacity
+  proof still missing (`KNOWN_GAPS` #13) — until then "how many users"
+  ka measured answer sirf single-machine baseline tak hai, aur koi
+  bada number invent nahi kiya jayega.
 
 ### 6.2 Task-recovery-on-restart — PARTIAL (gap confirmed)
 

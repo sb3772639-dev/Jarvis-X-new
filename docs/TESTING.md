@@ -323,7 +323,7 @@ backend `:8000` → 200, frontend `:3000` → 200, Ollama `:11434` → 200.
 |---|---|---|
 | Frontend unit/component tests (vitest) | **PASS** (baseline) | 30 tests / 3 files (2026-12-30); coverage still partial — `format.ts` + `DataTable` + invite page |
 | Frontend lint debt (53 problems) | **PASS** (resolved) | Burned down to 0/0 on 2026-12-23 (Phase G) |
-| Load / performance testing (Locust/k6 baseline) | NOT IMPLEMENTED | `docs/KNOWN_GAPS.md` #13; Phase G |
+| Load / performance testing (Locust/k6 baseline) | **PASS** (basic) | Locust 2.48.0 baseline 2026-12-25 (`infra/loadtest/README.md`); multi-machine capacity = NOT IMPLEMENTED — `docs/KNOWN_GAPS.md` #13 |
 | E2E browser automation (Playwright-driven UI tests) | NOT IMPLEMENTED | `docs/MASTER_PLAN.md` §28 gap list |
 | Docker image builds | NOT IMPLEMENTED | `docs/KNOWN_GAPS.md` #7 — Docker not installed; `infra/Dockerfile.*` never executed |
 | CI pipeline execution | **PASS** | GitHub Actions run 49 (`7fc628d`, 2026-12-30): all 3 jobs green — backend pytest, frontend build, desktop self-test; failures annotated via `::error::` on the public run page — `docs/KNOWN_GAPS.md` #8 |
@@ -348,7 +348,7 @@ backend `:8000` → 200, frontend `:3000` → 200, Ollama `:11434` → 200.
 | Frontend build | **PASS** | `npm run build` EXIT 0 (last recorded run) |
 | Frontend lint | **PASS** | 0 errors, 0 warnings (was 53 problems — burned down 2026-12-23, Phase G) |
 | Frontend unit tests | **PASS** | 25 passed (vitest 5.1.2, 2 files: `format.test.ts` 18 + `DataTable.test.tsx` 7), `npm.cmd test`, 2026-12-23 |
-| Load baseline | **NOT IMPLEMENTED** | Phase G; `KNOWN_GAPS` #13 |
+| Load baseline | **PASS** (basic) | Locust light + burst, 0 fail (2026-12-25); multi-machine capacity pending — `KNOWN_GAPS` #13 |
 | E2E UI automation | **NOT IMPLEMENTED** | `MASTER_PLAN` §28 gap list |
 | Live smoke (health, graphs, listener, boot) | **PASS** | §4 — all verified on this machine, 2026-12-22 |
 

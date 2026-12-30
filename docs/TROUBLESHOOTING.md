@@ -341,8 +341,9 @@ Verified by `backend/tests/test_health.py`, the boot script
   burned down to **0 errors / 0 warnings** in Phase G. If you introduce new
   problems, fix your own file first — don't mass-reformat.
 - **Phase G status (2026-12-23):** vitest component tests are **DONE**
-  (`npm.cmd test` → 25 passed); the Locust/k6 load baseline is still
-  **NOT IMPLEMENTED** (`MASTER_PLAN.md` §G).
+  (`npm.cmd test` → 30 passed as of 2026-12-30, incl. invite page); the
+  Locust load baseline is **PASS (basic)** since 2026-12-25
+  (`infra/loadtest/README.md`; multi-machine capacity still pending).
 - The claim that `next lint --file` was removed in Next 16 is **UNVERIFIED here**
   (needs `node_modules/next/dist/docs/`). Follow `frontend/AGENTS.md`: read
   `frontend/node_modules/next/dist/docs/` before any frontend change.

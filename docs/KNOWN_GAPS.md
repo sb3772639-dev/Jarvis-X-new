@@ -626,7 +626,7 @@ quiet-voice capture, room-noise ignore, autogain, local chitchat ×2) +
 | 10 | Redis usage (cache/queue) | 🟡 Limiter uses Redis; cache/queue pending |
 | 11 | PostgreSQL + Alembic migrations | 🟡 Alembic baseline; PostgreSQL apply/RLS pending |
 | 12 | Full RTL layout | 🟡 Text works, layout LTR |
-| 13 | Load/performance testing | 🔴 Not done |
+| 13 | Load/performance testing | 🟡 Basic Locust baseline PASS (2026-12-25); multi-machine capacity proof pending |
 | 14 | Mobile app / desktop GUI | 🔴 Not built |
 | 15 | Always-on voice listener ("Hey Jarvis") | 🟡 Self-test 6/6; STT needs internet, no Roman Urdu |
 | 16 | LinkedIn job auto-fetch + auto-apply | 🟡 Draft works from pasted text; no free LinkedIn API |
