@@ -26,6 +26,7 @@ os.environ["COMPUTER_USE_ENABLED"] = "false"
 # backend/.env would otherwise be picked up by pydantic-settings and a
 # failing provider test could hit the real network.
 os.environ["GEMINI_API_KEY"] = ""
+os.environ["ANTHROPIC_API_KEY"] = ""
 # Rate limits are tested explicitly with monkeypatched low values; keep the
 # shared in-memory buckets quiet for the rest of the suite.
 os.environ["RATE_LIMIT_PER_MINUTE"] = "1000000"

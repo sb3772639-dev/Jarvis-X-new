@@ -31,6 +31,10 @@ async def health() -> dict:
             "configured": bool(settings.gemini_api_key),
             "model": settings.gemini_model,
         },
+        "anthropic": {
+            "configured": bool(settings.anthropic_api_key),
+            "model": settings.anthropic_model,
+        },
     }
     try:
         import httpx

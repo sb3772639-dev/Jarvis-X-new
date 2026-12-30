@@ -31,7 +31,7 @@ ChatDep = Annotated[CurrentUser, Depends(require_permission("ai.chat"))]
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     conversation_id: str | None = None
-    provider: str | None = None  # gemini | ollama | openai_compat | offline
+    provider: str | None = None  # gemini | anthropic | ollama | openai_compat | offline
     agent: str | None = None     # force a specialist agent
 
 
@@ -284,7 +284,17 @@ async def provider_status(ctx: ChatDep) -> dict:
                 "then restart — see docs/AI_PROVIDERS.md."
             ),
         },
-        "anthropic": {"configured": bool(settings.anthropic_api_key)},
+        "anthropic": {
+            "configured": bool(settings.anthropic_api_key),
+            "base_url": settings.anthropic_base_url,
+            "model": settings.anthropic_model,
+            "healthy": bool(settings.anthropic_api_key),
+            "hint": (
+                None if settings.anthropic_api_key else
+                "Set ANTHROPIC_API_KEY (console.anthropic.com key) in "
+                "backend/.env then restart — see docs/AI_PROVIDERS.md."
+            ),
+        },
         "offline_fallback": {
             "always_available": True,
             "note": "Deterministic replies when no model server exists — clearly labeled.",

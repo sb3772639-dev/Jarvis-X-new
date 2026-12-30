@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = "gpt-4o-mini"
     anthropic_api_key: str = ""
+    # Claude via the official Messages API (NOT OpenAI-shaped — the
+    # provider translates). Empty key = honest not_configured + chain
+    # falls back Ollama -> offline, same contract as Gemini.
+    anthropic_base_url: str = "https://api.anthropic.com/v1"
+    anthropic_model: str = "claude-sonnet-4-5"
+    anthropic_version: str = "2023-06-01"
     # Google Gemini (AI Studio key) via the official OpenAI-compatible
     # endpoint — fast cloud brain. Empty key = provider honestly reports
     # not_configured and the chain falls back Ollama -> offline.

@@ -413,6 +413,176 @@ class GeminiProvider(OpenAICompatProvider):
             raise
 
 
+class AnthropicProvider(BaseProvider):
+    """Claude through the official Anthropic Messages API.
+
+    Anthropic is NOT OpenAI-shaped: `system` is a top-level field, tools
+    use `input_schema`, replies arrive as typed `content` blocks and
+    streaming is `content_block_delta` SSE — this class translates all
+    of it to/from the platform's OpenAI-style contract. Without a key it
+    fails honestly (RuntimeError) so `complete_with_fallback` walks the
+    chain; it never pretends to be Claude.
+    """
+
+    name = "anthropic"
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
+    ):
+        self.api_key = api_key if api_key is not None else settings.anthropic_api_key
+        self.base_url = (base_url or settings.anthropic_base_url).rstrip("/")
+        self.default_model = model or settings.anthropic_model
+
+    async def healthy(self) -> bool:
+        return bool(self.api_key)
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "x-api-key": self.api_key,
+            "anthropic-version": settings.anthropic_version,
+            "content-type": "application/json",
+        }
+
+    @staticmethod
+    def _split_system(
+        messages: list[dict[str, str]],
+    ) -> tuple[str | None, list[dict[str, str]]]:
+        system = "\n".join(
+            m["content"] for m in messages if m.get("role") == "system"
+        )
+        rest = [m for m in messages if m.get("role") != "system"]
+        return (system or None), rest
+
+    @staticmethod
+    def _to_anthropic_tools(tools: list[dict]) -> list[dict]:
+        """OpenAI tool spec -> Anthropic {name, description, input_schema}."""
+        out: list[dict] = []
+        for t in tools:
+            fn = t.get("function") or {}
+            out.append({
+                "name": t.get("name") or fn.get("name", ""),
+                "description": t.get("description") or fn.get("description", ""),
+                "input_schema": (
+                    t.get("input_schema")
+                    or fn.get("parameters")
+                    or {"type": "object", "properties": {}}
+                ),
+            })
+        return out
+
+    def _require_key(self) -> None:
+        if not self.api_key:
+            raise RuntimeError(
+                "Anthropic not configured (ANTHROPIC_API_KEY empty — set it "
+                "in backend/.env, see docs/AI_PROVIDERS.md)."
+            )
+
+    async def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        tools: list[dict] | None = None,
+        temperature: float = 0.4,
+        max_tokens: int = 2048,
+        timeout: float | None = None,
+    ) -> ProviderResult:
+        self._require_key()
+        system, rest = self._split_system(messages)
+        payload: dict[str, Any] = {
+            "model": model or self.default_model,
+            "messages": rest,
+            "max_tokens": max_tokens,   # required by the Messages API
+            "temperature": temperature,
+        }
+        if system:
+            payload["system"] = system
+        if tools:
+            payload["tools"] = self._to_anthropic_tools(tools)
+        budget = float(timeout) if timeout else PROVIDER_TIMEOUT
+        async with httpx.AsyncClient(timeout=budget) as client:
+            r = await client.post(
+                f"{self.base_url}/messages",
+                json=payload,
+                headers=self._headers(),
+            )
+            r.raise_for_status()
+            data = r.json()
+        content = data.get("content") or []
+        text = "".join(
+            b.get("text", "") for b in content if b.get("type") == "text"
+        )
+        # tool_use blocks -> OpenAI-style tool_calls the orchestrator
+        # already understands.
+        tool_calls = [
+            {
+                "id": b.get("id"),
+                "type": "function",
+                "function": {
+                    "name": b.get("name"),
+                    "arguments": json.dumps(b.get("input") or {}),
+                },
+            }
+            for b in content
+            if b.get("type") == "tool_use"
+        ]
+        usage = data.get("usage") or {}
+        return ProviderResult(
+            text=text,
+            provider=self.name,
+            model=payload["model"],
+            tokens_in=usage.get("input_tokens", 0),
+            tokens_out=usage.get("output_tokens", 0),
+            meta={"tool_calls": tool_calls, "stop_reason": data.get("stop_reason")},
+        )
+
+    async def stream(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        temperature: float = 0.4,
+        max_tokens: int = 2048,
+        timeout: float | None = None,
+        **_: Any,
+    ):
+        """Native Anthropic SSE — `content_block_delta` text chunks."""
+        self._require_key()
+        system, rest = self._split_system(messages)
+        payload: dict[str, Any] = {
+            "model": model or self.default_model,
+            "messages": rest,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": True,
+        }
+        if system:
+            payload["system"] = system
+        budget = float(timeout) if timeout else PROVIDER_TIMEOUT
+        async with httpx.AsyncClient(timeout=budget) as client:
+            async with client.stream(
+                "POST", f"{self.base_url}/messages",
+                json=payload, headers=self._headers(),
+            ) as r:
+                r.raise_for_status()
+                async for line in r.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    try:
+                        chunk = json.loads(line[5:].strip())
+                    except ValueError:
+                        continue
+                    if chunk.get("type") == "content_block_delta":
+                        delta = chunk.get("delta") or {}
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            yield delta["text"]
+                    elif chunk.get("type") == "message_stop":
+                        break
+
+
 class OfflineFallbackProvider(BaseProvider):
     """Deterministic, clearly-labeled offline replies.
 
@@ -487,6 +657,8 @@ def get_provider(name: str | None = None) -> BaseProvider:
         return OllamaProvider()
     if requested == "gemini":
         return GeminiProvider()
+    if requested == "anthropic":
+        return AnthropicProvider()
     if requested in ("openai_compat", "openai", "cloud"):
         return OpenAICompatProvider()
     if requested == "offline" or requested == "echo":
@@ -501,26 +673,33 @@ async def complete_with_fallback(
     **kwargs: Any,
 ) -> ProviderResult:
     """Try the requested provider; on failure walk the honest chain:
-    Gemini (cloud) -> local Ollama -> deterministic offline fallback.
+    cloud (Gemini/Anthropic) -> local Ollama -> deterministic offline fallback.
 
-    The Ollama middle hop only runs when Gemini was actually configured
-    (real key) — an unconfigured/absent key goes straight to offline so
-    nothing ever stalls on a server that was not asked for.
+    The Ollama middle hop only runs when the cloud provider was actually
+    configured (real key) — an unconfigured/absent key goes straight to
+    offline so nothing ever stalls on a server that was not asked for.
     """
+    cloud_keys = {
+        "gemini": settings.gemini_api_key,
+        "anthropic": settings.anthropic_api_key,
+    }
     primary = get_provider(provider)
     try:
         return await primary.complete(messages, **kwargs)
     except (httpx.HTTPError, httpx.HTTPStatusError, RuntimeError, asyncio.TimeoutError, OSError) as exc:
         logger.warning("Provider %s failed (%s) — using offline fallback", primary.name, exc)
-        if primary.name == "gemini" and settings.gemini_api_key:
+        if primary.name in cloud_keys and cloud_keys[primary.name]:
             try:
                 local = await OllamaProvider().complete(messages, **kwargs)
                 local.meta = {
                     **(local.meta or {}),
-                    "fallback_from": "gemini",
-                    "gemini_error": f"{type(exc).__name__}: {exc}",
+                    "fallback_from": primary.name,
+                    f"{primary.name}_error": f"{type(exc).__name__}: {exc}",
                 }
-                logger.warning("Gemini unavailable — answer served by local Ollama")
+                logger.warning(
+                    "%s unavailable — answer served by local Ollama",
+                    primary.name.capitalize(),
+                )
                 return local
             except (httpx.HTTPError, httpx.HTTPStatusError, RuntimeError,
                     asyncio.TimeoutError, OSError) as exc2:
