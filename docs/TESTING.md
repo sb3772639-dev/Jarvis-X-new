@@ -4,7 +4,7 @@
 > **Status vocabulary (used everywhere):** PASS / FAIL / BLOCKED / NOT IMPLEMENTED / PARTIAL
 > **Scope:** backend pytest suite, frontend verification (Phase G pending), live/manual smoke.
 > Every number in this document was produced by grepping the repo or by a live
-> check performed on 2026-12-27. The full-suite result (478 passed) is the
+> check performed on 2026-12-30. The full-suite result (485 passed) is the
 > last recorded run, cited as evidence.
 
 ---
@@ -13,11 +13,12 @@
 
 | What | Command | Status |
 |---|---|---|
-| Backend full suite | `cd backend` → `.venv/Scripts/python.exe -m pytest -q` | PASS — 478 passed (2026-12-27, ~15 min, last recorded run; run in 2 chunks of 20 files each if your shell caps at 10 min) |
+| Backend full suite | `cd backend` → `.venv/Scripts/python.exe -m pytest -q` | PASS — 485 passed (2026-12-30, ~13 min in 2 chunks of 20 files; single-run full pytest works too) |
 | Single backend suite | `.venv/Scripts/python.exe -m pytest -q tests/test_taskgraph.py` | PASS |
-| Frontend build | `cd frontend` → `npm run build` | PASS — EXIT 0 (last recorded run) |
+| Frontend build | `cd frontend` → `npm run build` | PASS — EXIT 0 (2026-12-30) |
 | Frontend lint | `cd frontend` → `npx.cmd eslint` | PASS — 0 errors, 0 warnings (53-problem debt burned down 2026-12-23, Phase G) |
-| Frontend unit tests | `cd frontend` → `npm.cmd test` | PASS — 25 passed in 2 files (vitest 5.1.2 + Testing Library, 2026-12-23) |
+| Frontend unit tests | `cd frontend` → `npm.cmd test` | PASS — 30 passed in 3 files (vitest 5.1.2 + Testing Library, 2026-12-30; +5 invite-page tests) |
+| CI (GitHub Actions) | push → Actions | PASS — run 49 (`7fc628d`): backend pytest + frontend build + desktop self-test all green (2026-12-30); failures surface as `::error::` annotations on the public run page |
 | Load tests | Locust 2.48.0 basic baseline | PASS — 5-user light (63 reqs, 0 fail, p50 1.1s) + 40-user burst (72 reqs, 0 fail, no 429); server direct probes 54-231ms during burst; results `infra/loadtest/README.md` (2026-12-25). Multi-machine capacity = NOT IMPLEMENTED |
 | E2E browser automation | — | NOT IMPLEMENTED |
 
@@ -35,11 +36,13 @@ cd "C:\Users\ADMIN\Documents\Default Project\backend"
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-- Full suite: **478 passed** (last recorded run: 2026-12-27, `pytest -q`,
-  ~15 minutes total — run as 2 chunks of 20 files when the shell caps at
+- Full suite: **485 passed** (last recorded run: 2026-12-30, chunked,
+  ~13 minutes total — run as 2 chunks of 20 files when the shell caps at
   10 min; includes Phase H/H2 `test_file_room.py` 8 + Phase H3
   `test_fs_browser.py` 3 + `test_file_versioning.py` 2 +
-  `test_folder_sharing.py` 4 tests).
+  `test_folder_sharing.py` 4 + invite `test_auth.py` 9 +
+  `test_ocr_extraction.py` 5 tests). **Never run two pytest processes at
+  once** — conftest unlinks the shared `jarvis_pytest.db`.
 - One file: `.venv\Scripts\python.exe -m pytest -q tests/test_taskgraph.py`
 - `backend/pytest.ini` sets `asyncio_mode = auto`, `testpaths = tests`,
   `filterwarnings = ignore::DeprecationWarning`. Because of `auto` mode,
@@ -146,7 +149,8 @@ Counts are `def test_` / `async def test_` definitions per file.
 | 38 | test_fs_browser.py | 3 | Host file browser: fs/list navigation + fs/ingest same scan pipeline, guards, viewer 403 (Phase H3) |
 | 39 | test_file_versioning.py | 2 | Version lifecycle (duplicate/bump/restore/no-op/history) + guards + org isolation (Phase H3) |
 | 40 | test_folder_sharing.py | 4 | Folder ACL: view→manage flow, restricted hiding (incl. subtree), admin bypass, share validation, agent tools honour shares (Phase H3) |
-| | **Total** | **467 functions** | **+11 parametrized cases = 478 passed** |
+| 41 | test_ocr_extraction.py | 5 | OCR (rapidocr) image + scanned-PDF text, pypdf/XLSX/legacy .doc extraction, bounded runtime (invite-info +2 live in test_auth.py → 9) |
+| | **Total** | **474 functions** | **+11 parametrized cases = 485 passed** |
 
 (`conftest.py` and `__init__.py` are not test files.)
 
@@ -317,12 +321,12 @@ backend `:8000` → 200, frontend `:3000` → 200, Ollama `:11434` → 200.
 
 | Gap | Status | Where it is tracked |
 |---|---|---|
-| Frontend unit/component tests (vitest) | **PASS** (baseline) | 25 tests / 2 files (2026-12-23); coverage still partial — only `format.ts` + `DataTable` |
+| Frontend unit/component tests (vitest) | **PASS** (baseline) | 30 tests / 3 files (2026-12-30); coverage still partial — `format.ts` + `DataTable` + invite page |
 | Frontend lint debt (53 problems) | **PASS** (resolved) | Burned down to 0/0 on 2026-12-23 (Phase G) |
 | Load / performance testing (Locust/k6 baseline) | NOT IMPLEMENTED | `docs/KNOWN_GAPS.md` #13; Phase G |
 | E2E browser automation (Playwright-driven UI tests) | NOT IMPLEMENTED | `docs/MASTER_PLAN.md` §28 gap list |
 | Docker image builds | NOT IMPLEMENTED | `docs/KNOWN_GAPS.md` #7 — Docker not installed; `infra/Dockerfile.*` never executed |
-| CI pipeline execution | BLOCKED | `.github/workflows/ci.yml` exists but has never run (no GitHub remote/Actions) — `docs/KNOWN_GAPS.md` #8 |
+| CI pipeline execution | **PASS** | GitHub Actions run 49 (`7fc628d`, 2026-12-30): all 3 jobs green — backend pytest, frontend build, desktop self-test; failures annotated via `::error::` on the public run page — `docs/KNOWN_GAPS.md` #8 |
 | PostgreSQL migration apply + RLS verification | NOT IMPLEMENTED | `docs/KNOWN_GAPS.md` #11 — Alembic baseline only; RLS never verified |
 | Real WhatsApp Cloud API sends / SMTP email / Stripe checkout | BLOCKED | Missing keys — `docs/KEY_SETUP.md`; suite proves the honest `not_configured` path instead |
 | Speaker → mic voice loopback E2E | BLOCKED | Windows AEC cancels speaker audio at the mic — environmental, `docs/KNOWN_GAPS.md` #19 |
@@ -334,7 +338,7 @@ backend `:8000` → 200, frontend `:3000` → 200, Ollama `:11434` → 200.
 
 | Area | Status | Evidence |
 |---|---|---|
-| Backend suite | **PASS** | 478 passed (2026-12-27, `pytest -q`, ~15 min in 2 chunks); 40 files / 467 functions + 11 parametrized cases = 478 |
+| Backend suite | **PASS** | 485 passed (2026-12-30, chunked, ~13 min); 41 files / 474 functions + 11 parametrized cases = 485 |
 | Test isolation & secret hygiene | **PASS** | `conftest.py`: file DB + NullPool, `APP_ENV=test`, secrets scrubbed, `GEMINI_API_KEY` emptied, rate limits raised |
 | Task-graph honesty | **PASS** | 29 tests + 2 live runs (completed parallel + honest timeout/skip) |
 | Self-recovery | **PASS** | 15 tests + live `jarvis.resume` log lines (2026-12-22) |

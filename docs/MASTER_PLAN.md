@@ -52,7 +52,7 @@
 | 25 | 24/7 background assistant | **PARTIAL** | Startup scripts, tray, scheduler, health checks. Honest: laptop off = off (documented) |
 | 26 | Security/permissions/privacy | **PASS** | JWT+MFA, RBAC, audit, injection guard, rate limit, encrypted creds, approval expiry, e-stop |
 | 27 | Error handling & recovery | **PARTIAL** | Structured errors + honest messages everywhere. **Gaps:** partial-execution reporting granularity, queue recovery |
-| 28 | Testing & E2E | **PARTIAL** | 478 backend tests + **25 frontend vitest tests** (2026-12-27) + build PASS + live voice/WhatsApp/graph runs + **Locust load baseline PASS** (2026-12-25). **Gap:** E2E UI tests |
+| 28 | Testing & E2E | **PARTIAL** | 485 backend tests + **30 frontend vitest tests** (2026-12-30) + build PASS + **CI all 3 jobs green (run 49)** + live voice/WhatsApp/graph/OCR/invite runs + **Locust load baseline PASS** (2026-12-25). **Gap:** E2E UI tests |
 | 29 | Final documentation (10 docs) | **PASS** | All 8 named docs delivered (FINAL_REPORT, VOICE_SYSTEM, AGENT_SYSTEM, INTEGRATIONS, SECURITY, SETUP_GUIDE, TROUBLESHOOTING, TESTING) + FEATURE_INVENTORY, ARCHITECTURE, KEY_SETUP, USER_GUIDE, KNOWN_GAPS + dept docs — 24 total (2026-12-23) |
 | 30 | Definition of complete | **PASS** | Ye hi bar hai — har phase is par check hoga |
 | 31 | Execution instructions | **PASS** | Plan neeche; continuous execution jaari |

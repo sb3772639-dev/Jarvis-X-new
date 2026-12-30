@@ -26,7 +26,7 @@ Honesty notes:
 | Register / login / sessions | P | P | users, user_sessions | 10 `/auth` | — | — | P | 7 | PASS | OAuth login absent (NOT IMPLEMENTED) |
 | MFA (TOTP) | P | P | users | setup/enable/disable/verify | — | — | P | 7 | PASS | — |
 | JWT refresh/rotation + desktop re-pair | P | P | user_sessions | refresh, `/agents/token` | — | — | P | PASS | live verified 2026-12-19 (64-char keys) | — |
-| Invite accept | P | — (BE only) | users | accept-invite | — | — | **no FE page** | 7 | PARTIAL | accept-invite UI missing (frontend audit) |
+| Invite accept | P | P | users | invite-info, accept-invite | — | — | P (`/invite` page) | 9 | PASS | SMTP absent → invite shared as link only (#5) |
 | Orgs / multi-tenant / departments | P | P | organizations, memberships, departments | 15 `/orgs` | company_overview | — | P | 11 | PASS | department-scoped perms not differentiated |
 | RBAC (5 roles, 51 permissions) | P | P | — | used everywhere | — | — | P | 6 | PASS | no row-level ACL beyond org scoping |
 | Audit log | P | P | audit_logs | 3 `/security` | audit_tail | — | P | 6 | PASS | export/retention policy absent |
@@ -122,7 +122,7 @@ Honesty notes:
 | Routing/auth guard/layout (33 pages incl. auth) | PASS | — |
 | API client layer | PASS | — |
 | **Frontend tests** | **NOT IMPLEMENTED** | 0 test files (biggest FE gap) |
-| Accept-invite page | NOT IMPLEMENTED | BE endpoint exists |
+| Accept-invite page | PASS | `/invite` page + invite-info endpoint (2026-12-30); 5 vitest + 2 BE tests + live browser proof |
 | Project CRUD UI | PARTIAL | create-only |
 | DataTables (CRM/HR/finance/inventory) | PARTIAL | create-only, edit/delete thin |
 | Voice page | PARTIAL | mostly static; no live latency/mic-device UI |

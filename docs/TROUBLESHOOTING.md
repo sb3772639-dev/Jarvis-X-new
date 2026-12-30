@@ -115,11 +115,10 @@ cd backend
 ```
 
 `backend/pytest.ini` sets `asyncio_mode = auto` and `testpaths = tests`.
-Expected result: **478 passed** (2026-12-27 full-suite run; earlier
-checkpoints expected 469/465/461). ⚠️ **UNVERIFIED in this checkout** (no
-`backend/.venv` present, so the suite was not executed here; the repo contains
-467 `def test_` functions across 40 files, and `docs/MASTER_PLAN.md` records the
-2026-12-21 baseline as 407 passed). Trust your own run's summary line.
+Expected result: **485 passed** (2026-12-30 chunked full-suite run; earlier
+checkpoints expected 478/469/465/461). The repo contains
+474 `def test_` functions across 41 files, and `docs/MASTER_PLAN.md` records the
+2026-12-21 baseline as 407 passed. Trust your own run's summary line.
 If your shell caps commands at 10 minutes, run the suite in 2 chunks
 (20 test files each) — the recorded run took ~15 min total.
 

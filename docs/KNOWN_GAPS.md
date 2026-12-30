@@ -146,16 +146,19 @@ docker compose -f infra/docker-compose.yml up --build
 
 ---
 
-## 8. 🔴 CI pipeline GitHub par run nahi hui
+## 8. 🟢 CI pipeline GitHub par chal rahi hai (PASS)
 
 **Kya hai:** `.github/workflows/ci.yml` — backend pytest, frontend build,
-desktop agent self-test (3 jobs).
+desktop agent self-test (3 jobs). GitHub Actions par **run 49 tak** execute
+ho chuki hain; raw logs admin login maangte hain (403) isliye workflow
+failures ko `::error::` annotations + `$GITHUB_STEP_SUMMARY` ke through
+public run page par dikhaya jata hai.
 
-**Kya nahi hai:** Repo par **koi git commit hi nahi hua** (abhi tak), aur
-GitHub remote nahi bana. Isliye CI **kabhi execute nahi hui**.
-
-**Kaise chalayein:** git user configure → commit → GitHub repo push → Actions
-apne aap chalega.
+**Status:** **PASS** — run 48 (`b2fcbcc`) aur run 49 (`7fc628d`) par **teeno
+jobs green** (backend pytest, frontend build, desktop self-test). Pehle ke
+runs (21–47) me 8 platform failures + desktop requirements + numpy/
+SpeechRecognition missing the — sab fix ho chuke (commits `42a2a8a`,
+`e7aded0`, `b2fcbcc`).
 
 ---
 
@@ -618,7 +621,7 @@ quiet-voice capture, room-noise ignore, autogain, local chitchat ×2) +
 | 5 | Real outbound email | ⚪ Needs SMTP |
 | 6 | LLM-quality AI (Ollama model) | 🟢 `qwen2.5:3b` pulled (re-pull after models folder wiped); unstable network noted |
 | 7 | Docker images build | 🔴 Docker not installed |
-| 8 | CI pipeline execution | 🟡 Committed; GitHub remote/Actions pending |
+| 8 | CI pipeline execution | 🟢 PASS — runs 48/49 all 3 jobs green (2026-12-30) |
 | 9 | Desktop agent pairing E2E | 🟡 Safety tests + approved file organizer; live pairing/device actions pending |
 | 10 | Redis usage (cache/queue) | 🟡 Limiter uses Redis; cache/queue pending |
 | 11 | PostgreSQL + Alembic migrations | 🟡 Alembic baseline; PostgreSQL apply/RLS pending |
