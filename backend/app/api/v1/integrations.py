@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, model_validator
 from sqlalchemy import select
 
 from app.core.audit import record_audit
@@ -309,10 +309,23 @@ async def delete_webhook(webhook_id: str, ctx: ManageDep, db: DbSession) -> dict
 # ------------------------------------------------------------------ MCP tools
 class McpToolIn(BaseModel):
     name: str = Field(min_length=2, max_length=100)
-    transport: str = Field(default="http", pattern="^http$")
-    endpoint: HttpUrl
+    transport: str = Field(default="http", pattern="^(http|stdio)$")
+    endpoint: HttpUrl | None = None          # http: required (https only)
+    command: list[str] | None = None         # stdio: required argv list
     bearer_token: str | None = Field(default=None, max_length=4000)
     allowed_tools: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _transport_fields(self) -> "McpToolIn":
+        if self.transport == "http":
+            if self.endpoint is None:
+                raise ValueError("endpoint is required for http transport.")
+        else:
+            if not self.command:
+                raise ValueError(
+                    "command (argv list) is required for stdio transport."
+                )
+        return self
 
 
 class McpAllowIn(BaseModel):
@@ -326,7 +339,9 @@ async def list_mcp(ctx: ViewDep, db: DbSession) -> list[dict]:
     )).all()
     return [
         {"id": m.id, "name": m.name, "transport": m.transport,
-         "endpoint": m.endpoint, "allowed_tools": m.allowed_tools,
+         "endpoint": m.endpoint or None,
+         "command": json.loads(m.command) if m.command else None,
+         "allowed_tools": m.allowed_tools,
          "is_active": m.is_active, "connection_status": m.connection_status,
          "last_error": m.last_error, "checked_at": m.checked_at.isoformat() if m.checked_at else None,
          "has_token": bool(m.auth_token_enc), "discovered_tools": m.discovered_tools}
@@ -336,13 +351,25 @@ async def list_mcp(ctx: ViewDep, db: DbSession) -> list[dict]:
 
 @router.post("/mcp", status_code=201)
 async def register_mcp(body: McpToolIn, ctx: ManageDep, db: DbSession) -> dict:
-    endpoint = str(body.endpoint)
-    if not endpoint.startswith("https://"):
-        raise ValidationFailed("Remote MCP servers must use HTTPS.")
+    command_json = None
+    if body.transport == "http":
+        endpoint = str(body.endpoint)
+        if not endpoint.startswith("https://"):
+            raise ValidationFailed("Remote MCP servers must use HTTPS.")
+    else:
+        from app.modules.integrations.mcp_client import validate_command
+
+        try:
+            argv = validate_command(body.command)
+        except ValueError as exc:
+            raise ValidationFailed(str(exc)) from exc
+        # stdio has no URL; endpoint stays empty to satisfy the column.
+        endpoint = ""
+        command_json = json.dumps(argv, ensure_ascii=False)
     m = McpServer(
         id=str(uuid.uuid4()), organization_id=ctx.org_id, name=body.name,
-        endpoint=endpoint,
-        allowed_tools=[], discovered_tools=[],
+        transport=body.transport, endpoint=endpoint, command=command_json,
+        allowed_tools=list(body.allowed_tools), discovered_tools=[],
         auth_token_enc=encrypt_secret(body.bearer_token) if body.bearer_token else None,
         connection_status="not_checked", is_active=False,
         created_at=datetime.now(timezone.utc),
@@ -351,7 +378,7 @@ async def register_mcp(body: McpToolIn, ctx: ManageDep, db: DbSession) -> dict:
     await record_audit(
         db, organization_id=ctx.org_id, action="mcp.register",
         actor_user_id=ctx.user_id, entity="mcp_tool", entity_id=m.id,
-        detail={"name": body.name, "transport": "http"},
+        detail={"name": body.name, "transport": body.transport},
     )
     await db.commit()
     return {"id": m.id, "created": True, "is_active": False,
@@ -368,8 +395,12 @@ async def probe_mcp(mcp_id: str, ctx: ManageDep, db: DbSession) -> dict:
     from app.modules.integrations.mcp_client import list_tools
 
     token = decrypt_secret(m.auth_token_enc) if m.auth_token_enc else None
+    command = json.loads(m.command) if m.command else None
     try:
-        raw = await list_tools(m.endpoint or "", token)
+        if m.transport == "stdio":
+            raw = await list_tools("", None, command=command)
+        else:
+            raw = await list_tools(m.endpoint or "", token)
         catalog = []
         seen = set()
         for item in raw:

@@ -252,7 +252,9 @@ async def _execute_approved(ctx: CurrentUser, db, approval: Approval) -> str | N
                 or not isinstance(arguments, dict)):
             raise Conflict("MCP server or tool is no longer enabled.")
         token = decrypt_secret(server.auth_token_enc) if server.auth_token_enc else None
-        result = await call_tool(server.endpoint, tool_name, arguments, token)
+        command = json.loads(server.command) if server.command else None
+        result = await call_tool(server.endpoint, tool_name, arguments, token,
+                                 command=command)
         payload["execution_result"] = result
         approval.payload = json.dumps(payload, ensure_ascii=False, default=str)[:30_000]
         from app.modules.security.injection_guard import wrap_untrusted

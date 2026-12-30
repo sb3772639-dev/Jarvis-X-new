@@ -81,7 +81,12 @@ class McpServer(Base):
     id: Mapped[str] = mapped_column(UUID, primary_key=True)
     organization_id: Mapped[str] = mapped_column(UUID, index=True)
     name: Mapped[str] = mapped_column(String(100))
+    transport: Mapped[str] = mapped_column(String(20), default="http")
+    # "http" = remote Streamable HTTP (endpoint); "stdio" = local
+    # subprocess spawned with argv JSON (command). stdio runs only after
+    # the same register/probe/allowlist/activate flow as http servers.
     endpoint: Mapped[str] = mapped_column(String(2048))
+    command: Mapped[str | None] = mapped_column(Text, nullable=True)
     auth_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     discovered_tools: Mapped[list] = mapped_column(JSON, default=list)
     allowed_tools: Mapped[list] = mapped_column(JSON, default=list)
