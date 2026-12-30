@@ -33,6 +33,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: System libs for OCR (OpenCV wheels need libGL)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgl1 libglib2.0-0 || \
+            sudo apt-get install -y -qq libgl1 libglib2.0-0t64
+
       - name: Run test suite
         env:
           # Tests override these too; set here so a stray .env can't slow CI.
@@ -45,7 +51,7 @@ jobs:
           status=0
           pytest -q --tb=line 2>&1 | tee pytest_out.txt || status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
-            fails=$(grep -E '^(FAILED|ERROR)' pytest_out.txt | head -8)
+            fails=$(grep -E '^(FAILED|ERROR)' pytest_out.txt | head -40)
             {
               echo "### Backend pytest failed (exit $status)"
               echo '```'

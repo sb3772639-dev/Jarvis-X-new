@@ -42,3 +42,9 @@ playwright>=1.40,<2.0
 pystray>=0.19
 keyboard>=0.13
 pillow>=10.0
+numpy>=1.26              # voice.py DSP (audio buffers) + voice tests
+
+# --- File Room text extraction ---
+rapidocr_onnxruntime>=1.4  # OCR: image/scanned-PDF text (pure pip, no admin)
+pypdf>=5.0                # PDF text extraction (proper parser, not regex)
+xlrd>=2.0                 # legacy .xls preview + text (BIFF reader)

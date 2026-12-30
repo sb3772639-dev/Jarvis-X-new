@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
+import re
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete as sa_delete, func, select, update as sa_update
@@ -258,7 +262,7 @@ async def _ingest_bytes(
     stored_name = f"{doc_id}{ext}"
     (org_dir / stored_name).write_bytes(data)
 
-    extracted = _extract_text(name, data)
+    extracted = await run_in_threadpool(_extract_text, name, data)
 
     # Auto-categorize: only when the user left the default "general".
     auto_used = False
@@ -343,7 +347,8 @@ async def _replace_document_content(
     doc.size_bytes = len(data)
     doc.checksum_sha256 = digest
     doc.scan_status = scan_status
-    doc.extracted_text = _extract_text(doc.name, data)
+    doc.extracted_text = await run_in_threadpool(
+        _extract_text, doc.name, data)
     doc.version_no = (doc.version_no or 1) + 1
     # folder stays where it was — moving is an explicit PATCH, never a
     # side effect of re-uploading the same filename.
@@ -487,7 +492,8 @@ async def restore_document_version(
     doc.size_bytes = len(data)
     doc.checksum_sha256 = hashlib.sha256(data).hexdigest()
     doc.scan_status = scan_status
-    doc.extracted_text = _extract_text(doc.name, data)
+    doc.extracted_text = await run_in_threadpool(
+        _extract_text, doc.name, data)
     doc.version_no = (doc.version_no or 1) + 1
     if ext in (".xlsx", ".xls", ".csv"):
         parsed = sheets_engine.parse_workbook(data, ext)
@@ -664,8 +670,68 @@ def _auto_category(name: str, text: str | None) -> str | None:
     return None
 
 
+# ------------------------------------------------------- text extraction + OCR
+
+# OCR engine for images and scanned PDFs — pure-pip rapidocr (no admin
+# install, models ship inside the wheel). Optional at runtime: if the
+# engine cannot load, extraction degrades honestly to None and the
+# upload still succeeds (same contract as every other extractor here).
+_OCR_LOCK: "threading.Lock" = threading.Lock()
+_OCR_ENGINE = None
+
+
+def _get_ocr_engine():
+    """Lazy, thread-safe OCR singleton (model load ~1s, once per process)."""
+    global _OCR_ENGINE
+    with _OCR_LOCK:
+        if _OCR_ENGINE is None:
+            from rapidocr_onnxruntime import RapidOCR
+            _OCR_ENGINE = RapidOCR()
+        return _OCR_ENGINE
+
+
+def _ocr_pil(img) -> str | None:
+    """OCR a PIL image (huge images downscaled, inference locked). Never raises."""
+    try:
+        import numpy as np
+
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        max_px = 2_500_000  # ~2.5 MP — plenty for text, keeps OCR bounded
+        if img.width * img.height > max_px:
+            scale = (max_px / (img.width * img.height)) ** 0.5
+            img = img.resize((max(1, int(img.width * scale)),
+                              max(1, int(img.height * scale))))
+        engine = _get_ocr_engine()
+        with _OCR_LOCK:
+            result, _ = engine(np.asarray(img))
+        if not result:
+            return None
+        texts = [str(r[1]) for r in result if r and len(r) > 1 and r[1]]
+        out = " ".join(texts).strip()
+        return out[:20_000] or None
+    except Exception as exc:  # OCR must never break an upload
+        logger.info("OCR failed: %s", exc)
+        return None
+
+
+def _ocr_image_bytes(data: bytes) -> str | None:
+    """OCR one image from raw bytes (png/jpg/webp — PIL handles all)."""
+    try:
+        from PIL import Image
+
+        return _ocr_pil(Image.open(io.BytesIO(data)))
+    except Exception as exc:
+        logger.info("OCR failed: %s", exc)
+        return None
+
+
 def _extract_text(name: str, data: bytes) -> str | None:
-    """Best-effort text extraction for supported types (no external services)."""
+    """Best-effort text extraction for supported types (no external services).
+
+    Callers run this in a worker thread (OCR costs seconds) — see
+    run_in_threadpool call sites.
+    """
     ext = Path(name).suffix.lower()
     try:
         if ext in (".txt", ".md", ".csv"):
@@ -674,12 +740,84 @@ def _extract_text(name: str, data: bytes) -> str | None:
             return _extract_pdf_text(data)
         if ext in (".docx", ".xlsx", ".pptx"):
             return _extract_office_text(data, ext)
+        if ext in (".png", ".jpg", ".jpeg", ".webp"):
+            return _ocr_image_bytes(data)
+        if ext == ".xls":
+            return _extract_xls_text(data)
+        if ext == ".doc":
+            return _extract_legacy_doc_text(data)
     except Exception as exc:  # extraction must never break upload
         logger.info("text extraction failed for %s: %s", name, exc)
     return None
 
 
 def _extract_pdf_text(data: bytes) -> str | None:
+    """pypdf text first; scanned (image-only) PDFs go through OCR."""
+    text = None
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(data))
+        parts = [page.extract_text() or "" for page in reader.pages[:20]]
+        text = " ".join(parts).strip()
+    except Exception as exc:
+        logger.info("pypdf extraction failed: %s", exc)
+    if text and len(text) >= 20:
+        return text[:200_000]
+    # Scanned PDF (or pypdf found almost nothing): OCR embedded images.
+    ocr = _ocr_pdf_images(data)
+    if ocr:
+        return ocr
+    if text:
+        return text[:200_000]
+    return _extract_pdf_text_naive(data)  # legacy regex as last resort
+
+
+def _ocr_pdf_images(data: bytes) -> str | None:
+    """OCR a scanned PDF's embedded images.
+
+    Bounded on purpose: first 4 pages, 3 images each, 6 OCR calls max —
+    a hostile 500-page scan cannot pin a worker for minutes.
+    """
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(data))
+        texts: list[str] = []
+        used = 0
+        for page in reader.pages[:4]:
+            try:
+                images = page.images
+            except Exception:  # noqa: BLE001 — odd pages are skipped
+                continue
+            for img in images[:3]:
+                if used >= 6:
+                    break
+                used += 1
+                t = None
+                try:
+                    t = _ocr_pil(img.image)  # pypdf decodes to PIL
+                except Exception:  # noqa: BLE001
+                    t = None
+                if not t:
+                    try:
+                        raw = img.data
+                    except Exception:  # noqa: BLE001
+                        raw = None
+                    if raw:
+                        t = _ocr_image_bytes(raw)
+                if t:
+                    texts.append(t)
+            if used >= 6:
+                break
+        out = " ".join(texts).strip()
+        return out[:200_000] or None
+    except Exception as exc:
+        logger.info("scanned-PDF OCR failed: %s", exc)
+        return None
+
+
+def _extract_pdf_text_naive(data: bytes) -> str | None:
     """Minimal PDF text extraction (Tj/TJ operators) — no external deps."""
     import re
 
@@ -724,6 +862,40 @@ def _extract_office_text(data: bytes, ext: str) -> str | None:
                 parts.append(txt)
         out = " ".join(parts).strip()
         return out[:200_000] or None
+
+
+def _extract_xls_text(data: bytes) -> str | None:
+    """Legacy binary Excel — flatten the sheet preview into searchable text."""
+    parsed = sheets_engine.parse_workbook(data, ".xls")
+    if not parsed:
+        return None
+    cells: list[str] = []
+    for sheet in parsed.get("sheets", []):
+        for row in sheet.get("rows", []):
+            for cell in row:
+                if cell is not None and cell != "":
+                    cells.append(str(cell))
+    out = " ".join(cells).strip()
+    return out[:200_000] or None
+
+
+def _extract_legacy_doc_text(data: bytes) -> str | None:
+    """Legacy binary Word (.doc) — best-effort string recovery.
+
+    Word97 stores text as CP1252/UTF-16 runs inside the OLE container.
+    We pull printable runs (>=5 chars) — honest heuristic: some field
+    noise is acceptable, empty is not (the file would be unsearchable).
+    """
+    runs: list[str] = []
+    # ASCII/CP1252 printable runs
+    for m in re.finditer(rb"[\x20-\x7e\xe0-\xff]{5,}", data):
+        runs.append(m.group(0).decode("latin-1", errors="replace"))
+    # UTF-16LE runs (Word often stores text this way)
+    for m in re.finditer(
+            rb"(?:[\x20-\x7e]\x00){5,}", data):
+        runs.append(m.group(0).decode("utf-16-le", errors="replace"))
+    out = " ".join(runs).strip()
+    return out[:200_000] or None
 
 
 # ------------------------------------------------------------------ File Room (folders)

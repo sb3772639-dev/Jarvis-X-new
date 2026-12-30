@@ -395,6 +395,10 @@ def test_voice_settings_clamp_persist_and_bump(monkeypatch, tmp_path):
 
 
 def test_speak_falls_back_to_legacy(monkeypatch):
+    # speak() Windows par hi engine/legacy path chalta hai — non-Windows par
+    # wo print karta hai. Logic (engine fail -> legacy) platform-independent
+    # hai, isliye flag stub karte hain (subprocess bhi monkeypatched hain).
+    monkeypatch.setattr(voice, "IS_WINDOWS", True)
     calls = []
     monkeypatch.setattr(voice, "init_engine", lambda: None)
     monkeypatch.setattr(voice, "_legacy_speak",

@@ -339,6 +339,9 @@ def test_list_windows_returns_visible_windows():
 
 
 def test_window_target_resolution_never_guesses(monkeypatch):
+    # Matching logic pure hai (fake windows par) — platform flag stub taaki
+    # CI (Linux) par bhi wahi behavior test ho jo Windows par hota hai.
+    monkeypatch.setattr(desktop_agent, "IS_WINDOWS", True)
     fake = [
         {"hwnd": 11, "title": "Notes - Notepad", "pid": 101},
         {"hwnd": 22, "title": "Notes - Word", "pid": 102},

@@ -47,7 +47,7 @@ def parse_workbook(data: bytes, ext: str) -> dict | None:
         if ext == ".xlsx":
             return {"sheets": _parse_xlsx(data)}
         if ext == ".xls":
-            return {"sheets": [_parse_legacy_xls(data)]}
+            return {"sheets": _parse_legacy_xls(data)}
     except Exception:  # noqa: BLE001 — preview is best-effort
         return None
     return None
@@ -83,9 +83,29 @@ def _parse_xlsx(data: bytes) -> list[dict]:
     return sheets
 
 
-def _parse_legacy_xls(data: bytes) -> dict:
-    """Legacy .xls (OLE2) — openpyxl can't read it; honest empty preview."""
-    return {"name": "Sheet1", "rows": [], "note": "legacy .xls — preview unavailable"}
+def _parse_legacy_xls(data: bytes) -> list[dict]:
+    """Legacy .xls (BIFF) via xlrd — real rows, bounded like xlsx.
+
+    Unparseable bytes → honest empty sheet (upload never fails).
+    """
+    try:
+        import xlrd
+
+        wb = xlrd.open_workbook(file_contents=data)
+        sheets: list[dict] = []
+        for s in wb.sheets()[:MAX_SHEETS]:
+            rows = []
+            for r in range(min(s.nrows, MAX_ROWS)):
+                rows.append([
+                    _clean(s.cell_value(r, c))
+                    for c in range(min(s.ncols, MAX_COLS))
+                ])
+            sheets.append({"name": s.name or "Sheet1", "rows": rows})
+        return sheets or [{"name": "Sheet1", "rows": [],
+                           "note": "empty workbook"}]
+    except Exception:  # noqa: BLE001 — preview is best-effort
+        return [{"name": "Sheet1", "rows": [],
+                 "note": "legacy .xls — preview unavailable"}]
 
 
 def build_xlsx(sheets: list[tuple[str, list[list]]]) -> bytes:
