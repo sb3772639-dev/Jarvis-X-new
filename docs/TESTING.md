@@ -4,8 +4,8 @@
 > **Status vocabulary (used everywhere):** PASS / FAIL / BLOCKED / NOT IMPLEMENTED / PARTIAL
 > **Scope:** backend pytest suite, frontend verification (Phase G pending), live/manual smoke.
 > Every number in this document was produced by grepping the repo or by a live
-> check performed on 2026-12-30. The full-suite result (485 passed) is the
-> last recorded run, cited as evidence.
+> check performed on 2026-12-30. The full-suite result (**531 passed**) is
+> the last recorded run, cited as evidence.
 
 ---
 
@@ -13,11 +13,11 @@
 
 | What | Command | Status |
 |---|---|---|
-| Backend full suite | `cd backend` → `.venv/Scripts/python.exe -m pytest -q` | PASS — 485 passed (2026-12-30, ~13 min in 2 chunks of 20 files; single-run full pytest works too) |
+| Backend full suite | `cd backend` → `.venv/Scripts/python.exe -m pytest -q` | PASS — **531 passed** (2026-12-30, 44 files, ~18 min in 3 chunks of 12-20 files; single-run full pytest works too) |
 | Single backend suite | `.venv/Scripts/python.exe -m pytest -q tests/test_taskgraph.py` | PASS |
 | Frontend build | `cd frontend` → `npm run build` | PASS — EXIT 0 (2026-12-30) |
 | Frontend lint | `cd frontend` → `npx.cmd eslint` | PASS — 0 errors, 0 warnings (53-problem debt burned down 2026-12-23, Phase G) |
-| Frontend unit tests | `cd frontend` → `npm.cmd test` | PASS — 30 passed in 3 files (vitest 5.1.2 + Testing Library, 2026-12-30; +5 invite-page tests) |
+| Frontend unit tests | `cd frontend` → `npm.cmd test` | PASS — 40 passed in 5 files (vitest 5.1.2 + Testing Library, 2026-12-30; +5 invite, +5 memory, +5 integrations/MCP) |
 | CI (GitHub Actions) | push → Actions | PASS — run 49 (`7fc628d`): backend pytest + frontend build + desktop self-test all green (2026-12-30); failures surface as `::error::` annotations on the public run page |
 | Load tests | Locust 2.48.0 basic baseline | PASS — 5-user light (63 reqs, 0 fail, p50 1.1s) + 40-user burst (72 reqs, 0 fail, no 429); server direct probes 54-231ms during burst; results `infra/loadtest/README.md` (2026-12-25). Multi-machine capacity = NOT IMPLEMENTED |
 | E2E browser automation | — | NOT IMPLEMENTED |
@@ -36,13 +36,15 @@ cd "C:\Users\ADMIN\Documents\Default Project\backend"
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-- Full suite: **485 passed** (last recorded run: 2026-12-30, chunked,
-  ~13 minutes total — run as 2 chunks of 20 files when the shell caps at
+- Full suite: **531 passed** (last recorded run: 2026-12-30, 44 files,
+  chunked in 3 runs of 20/12/12 files — the shell caps a single run at
   10 min; includes Phase H/H2 `test_file_room.py` 8 + Phase H3
   `test_fs_browser.py` 3 + `test_file_versioning.py` 2 +
   `test_folder_sharing.py` 4 + invite `test_auth.py` 9 +
-  `test_ocr_extraction.py` 5 tests). **Never run two pytest processes at
-  once** — conftest unlinks the shared `jarvis_pytest.db`.
+  `test_ocr_extraction.py` 5 + Anthropic `test_anthropic.py` 13 +
+  memory `test_memory_recall.py` 14 + MCP stdio `test_mcp_stdio.py` 19
+  tests). **Never run two pytest processes at once** — conftest unlinks
+  the shared `jarvis_pytest.db`.
 - One file: `.venv\Scripts\python.exe -m pytest -q tests/test_taskgraph.py`
 - `backend/pytest.ini` sets `asyncio_mode = auto`, `testpaths = tests`,
   `filterwarnings = ignore::DeprecationWarning`. Because of `auto` mode,
@@ -103,9 +105,10 @@ panel patches `_jarvis_dir`), so no test ever touches the user's real
 
 Counts are `def test_` / `async def test_` definitions per file.
 **Parametrized tests make these file counts approximate** — pytest reports
-**461 collected/passed** total. Arithmetic check: 450 test functions across
-36 files + one parametrized function (`test_parse_rejects_bad_graphs`,
-12 cases) expanding +11 = **461**, matching the recorded run exactly.
+**531 collected/passed** total. Arithmetic check: **512 test functions**
+across 44 files + two parametrized functions (`test_parse_rejects_bad_graphs`,
+12 cases, and `test_validate_command_rejects_bad_argv`, 9 cases)
+expanding +19 = **531**, matching the recorded run exactly.
 
 | # | File | Test functions | Coverage summary |
 |---|---|---|---|
@@ -150,7 +153,10 @@ Counts are `def test_` / `async def test_` definitions per file.
 | 39 | test_file_versioning.py | 2 | Version lifecycle (duplicate/bump/restore/no-op/history) + guards + org isolation (Phase H3) |
 | 40 | test_folder_sharing.py | 4 | Folder ACL: view→manage flow, restricted hiding (incl. subtree), admin bypass, share validation, agent tools honour shares (Phase H3) |
 | 41 | test_ocr_extraction.py | 5 | OCR (rapidocr) image + scanned-PDF text, pypdf/XLSX/legacy .doc extraction, bounded runtime (invite-info +2 live in test_auth.py → 9) |
-| | **Total** | **474 functions** | **+11 parametrized cases = 485 passed** |
+| 42 | test_anthropic.py | 13 | Anthropic provider: official Messages API shape (system top-level, `input_schema` tools, content-block replies), SSE deltas, fallback chain, honest status |
+| 43 | test_memory_recall.py | 14 | Semantic memory: Gemini embeddings upsert, cosine ranking, relevance floor (gibberish dropped), honest keyword/no-key notes, vector refresh |
+| 44 | test_mcp_stdio.py | 11 (+9 param.) | MCP stdio: argv validation (9 bad cases), real-subprocess client, register/probe/allowlist/activate E2E, HTTPS rules |
+| | **Total** | **512 functions** | **+19 parametrized cases = 531 passed** |
 
 (`conftest.py` and `__init__.py` are not test files.)
 
@@ -338,7 +344,7 @@ backend `:8000` → 200, frontend `:3000` → 200, Ollama `:11434` → 200.
 
 | Area | Status | Evidence |
 |---|---|---|
-| Backend suite | **PASS** | 485 passed (2026-12-30, chunked, ~13 min); 41 files / 474 functions + 11 parametrized cases = 485 |
+| Backend suite | **PASS** | 531 passed (2026-12-30, chunked, ~18 min); 44 files / 512 functions + 19 parametrized cases = 531 |
 | Test isolation & secret hygiene | **PASS** | `conftest.py`: file DB + NullPool, `APP_ENV=test`, secrets scrubbed, `GEMINI_API_KEY` emptied, rate limits raised |
 | Task-graph honesty | **PASS** | 29 tests + 2 live runs (completed parallel + honest timeout/skip) |
 | Self-recovery | **PASS** | 15 tests + live `jarvis.resume` log lines (2026-12-22) |

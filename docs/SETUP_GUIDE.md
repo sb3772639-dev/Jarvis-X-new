@@ -314,9 +314,9 @@ cd backend
   limits) in `backend/tests/conftest.py` — a stray `backend/.env` cannot leak
   real cloud keys into tests (they blank `GEMINI_API_KEY` explicitly).
 - CI runs the same `pytest -q` on Python 3.12 (`.github/workflows/ci.yml`).
-- **Expected count: 485 passed** (2026-12-30 chunked run in this checkout;
-  was 478/469/465/461 before). This repo contains **474 `def test_`
-  functions** across 41 test files (plus
+- **Expected count: 531 passed** (2026-12-30 chunked run in this checkout;
+  was 485/478/469/465/461 before). This repo contains **512 `def test_`
+  functions** across 44 test files (plus
   parametrized cases), and `docs/MASTER_PLAN.md` records **407 passed** as the
   2026-12-21 baseline. Take the authoritative number from your own run.
 - First run takes minutes (MASTER_PLAN recorded 773s for 407 tests).

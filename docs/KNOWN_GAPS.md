@@ -630,7 +630,7 @@ quiet-voice capture, room-noise ignore, autogain, local chitchat ×2) +
 | 14 | Mobile app / desktop GUI | 🔴 Not built |
 | 15 | Always-on voice listener ("Hey Jarvis") | 🟡 Self-test 6/6; STT needs internet, no Roman Urdu |
 | 16 | LinkedIn job auto-fetch + auto-apply | 🟡 Draft works from pasted text; no free LinkedIn API |
-| 17 | Remote MCP tool servers | 🟡 HTTPS Streamable HTTP, per-server tool allowlist and approval per call; stdio/OAuth/prompts/resources pending |
+| 17 | Remote MCP tool servers | 🟡 HTTPS Streamable HTTP **+ local stdio** (19 tests, real subprocess E2E), per-server tool allowlist and approval per call; OAuth/prompts/resources pending |
 | 18 | Video Automation → YouTube | 🟡 Full local pipeline (script→TTS→slides→MP4+SRT) tested; YouTube upload needs Google OAuth creds |
 | 19 | Voice listener hardening (wake/audio dump) | 🟡 Built+tested; live mic diagnosis pending user test |
 | 20 | Social Media posting (FB/IG/X/LinkedIn) | 🟡 Full flow built+tested (AI caption+hashtags → approval → publish, 4 platforms); live publish needs Meta/X/LinkedIn credentials in `.env` |
@@ -658,18 +658,23 @@ quiet-voice capture, room-noise ignore, autogain, local chitchat ×2) +
 
 ## 17. 🟡 Remote MCP tools — controlled support
 
-**Kya hai:** Integrations page se public HTTPS Streamable HTTP server register
-kar sakte hain, probe karke uske tools dekh sakte hain, specific tools allow
-kar sakte hain, phir server activate/pause ya remove kar sakte hain. Bearer
-token encrypted store hota hai. Agent ko sirf active server ke allowlisted
-tools dikhte hain; har external call pehle approval queue mein jati hai.
-Endpoint public IP par resolve hona chahiye; redirects follow nahi hote.
+**Kya hai:** Integrations page se public HTTPS Streamable HTTP server **ya
+local stdio server** (argv list, jaise `["npx","-y","my-server"]` — direct
+exec, kabhi shell nahi) register kar sakte hain, probe karke uske tools dekh
+sakte hain, specific tools allow kar sakte hain, phir server activate/pause
+ya remove kar sakte hain. Bearer token encrypted store hota hai. Agent ko
+sirf active server ke allowlisted tools dikhte hain; har external call
+pehle approval queue mein jati hai. HTTP endpoint public IP par resolve
+hona chahiye; redirects follow nahi hote. stdio ke liye command argv list
+validate hoti hai (max 20 entries, 500 chars har entry, NUL nahi) aur
+server ko15s handshake/op timeout par band kiya jata hai — 19 tests
+(`test_mcp_stdio.py`) asli subprocess ke saath E2E.
 
-**Abhi ki had:** Local `stdio` servers, MCP OAuth, prompts/resources,
-automatic catalog refresh aur multiple continuation turns mein MCP tool
-results ko model ke saath jorna abhi nahi bana. MCP server ka returned data
-untrusted input mana jata hai. Is integration se laptop ya system ko blanket
-control nahi milta.
+**Abhi ki had:** MCP OAuth, prompts/resources, automatic catalog refresh
+aur multiple continuation turns mein MCP tool results ko model ke saath
+jorna abhi nahi bana. MCP server ka returned data untrusted input mana
+jata hai. Is integration se laptop ya system ko blanket control nahi
+milta.
 
 ---
 
@@ -932,7 +937,8 @@ har feature real backend endpoint ya real external API call karta hai
 - Winrt media session browser tab ka exact state nahi pakadta —
   fallback heuristic hai (label me likha hota hai).
 - Backend WhatsApp Cloud API — Meta keys absent (#28 jaari).
-- Frontend tests, integrations/MCP tests — 0 (inventory section 7/8).
+- ~~Frontend tests, integrations/MCP tests — 0~~ → ab PASS: FE 40
+  vitest (5 files) + `test_mcp_stdio.py` 19 (2026-12-30).
 
 **Proof:** test_voice_controls.py 32 + test_voice_phase23.py 12 +
 test_whatsapp_flow.py 11 = 55 voice/WhatsApp tests green; baseline

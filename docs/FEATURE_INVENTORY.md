@@ -40,8 +40,8 @@ Honesty notes:
 | Feature | FE | BE | DB | API | Agent | Integration | UI | Test | Status | Remaining work |
 |---|---|---|---|---|---|---|---|---|---|---|
 | AI chat + SSE streaming | P | P | conversations, messages | `/ai` chat, chat/stream | 15 agents | Ollama/Gemini/OpenAI-compat | P | 39 | PASS | tools NOT on stream path (KNOWN_GAPS #31) |
-| Provider chain + offline fallback | — | P | — | `/ai/providers` | provider chain | gemini/openai keys (openai absent in .env) | — | 21 | PASS | `anthropic_api_key` config exists but **no Anthropic provider class** (NOT IMPLEMENTED) |
-| Memory (key/value) | P | P | memory_entries | `/ai/memory`×3 | record_memory | — | P | 9 | PARTIAL | no embeddings/retrieval |
+| Provider chain + offline fallback | — | P | — | `/ai/providers` | provider chain | gemini/anthropic keys (openai absent in .env) | — | 35 | PASS | `AnthropicProvider` implemented (official Messages API, 14 tests); live calls need `ANTHROPIC_API_KEY` (absent → honest not_configured) |
+| Memory (key/value + **semantic recall**) | P | P | memory_entries (+embedding) | `/ai/memory`×4 (`GET /memory/recall`) | record_memory embeds via Gemini `gemini-embedding-001` | Gemini embeddings (live PASS 2026-12-30) | P (recall card) | 23 | PASS | keyword fallback when embeddings unavailable; relevance floor 0.6 drops gibberish |
 | Agents / orchestrator (15 agents, 27 tools + MCP) | P | P | agent_runs, approvals | 15 `/agents` | orchestrator.py 2378 lines | MCP dynamic tools | P | ~40 | PASS | single sequential loop; no dependency graph/concurrency limits |
 | Command registry (keyword, no-LLM fast path) | — | P | — | — | TOOLS registry | — | — | covered in voice tests | PASS | simple=local, complex=LLM wired in voice loop |
 | Workflow scheduler | P | P | workflows | run/toggle | runs agent per step | — | P | 15 | PARTIAL | **in-process asyncio** (60s tick); no durable queue/retries/idempotency; 4 event triggers only |
@@ -76,7 +76,7 @@ Honesty notes:
 | Feature | FE | BE | DB | API | Agent | Integration | UI | Test | Status | Remaining work |
 |---|---|---|---|---|---|---|---|---|---|---|
 | Integrations catalog (14 providers) | P | P | integration_connections | 12 `/integrations` | MCP tools | google/ms/slack OAuth | P | **0** | PARTIAL | authorize-URL only for 3 providers; **no token-exchange endpoint anywhere** (grep `grant_type`=0); 7 providers `env:[]`; zero tests |
-| Remote MCP servers | P | P | mcp_servers, mcp_tools | 4 | dynamic tools | Streamable HTTP | P | 0 | PARTIAL | stdio/OAuth/prompts unsupported; untested |
+| Remote MCP servers | P | P | mcp_servers, mcp_tools | 6 | dynamic tools | Streamable HTTP **+ local stdio** | P | 19 | PASS | stdio register/probe/allowlist/activate E2E with real subprocess (2026-12-30); OAuth/prompts/resources unsupported; per-call approval unchanged |
 | Browser automation | P | P | — | 4 `/browser` | web_fetch | Playwright | P | 12 | PARTIAL | read-only (open/extract/screenshot); no click/type/nav |
 | Desktop agent (23 actions, pairing) | P | P | approvals, user_sessions | 6 `/agents` | computer_control (approval-gated) | desktop token | P | 19 | PASS* | *23 actions + pairing live-verified earlier; server-side pairing E2E test still absent (KNOWN_GAPS #9); no GUI/OCR |
 
@@ -121,7 +121,7 @@ Honesty notes:
 |---|---|---|
 | Routing/auth guard/layout (33 pages incl. auth) | PASS | — |
 | API client layer | PASS | — |
-| **Frontend tests** | **NOT IMPLEMENTED** | 0 test files (biggest FE gap) |
+| **Frontend tests** | **PASS** | 40 vitest tests across 5 files (2026-12-30) |
 | Accept-invite page | PASS | `/invite` page + invite-info endpoint (2026-12-30); 5 vitest + 2 BE tests + live browser proof |
 | Project CRUD UI | PARTIAL | create-only |
 | DataTables (CRM/HR/finance/inventory) | PARTIAL | create-only, edit/delete thin |
@@ -138,8 +138,8 @@ Honesty notes:
 | `test_voice_controls.py` (updated for Phase 2) | 32 | PASS |
 | `test_voice_phase23.py` (new: endpoint/latency/dispatch/media) | 12 | PASS |
 | `test_whatsapp_flow.py` (new: approval/dedupe/recovery) | 11 | PASS |
-| Frontend tests | 25 (vitest) | PASS — baseline (2026-12-23); coverage partial (2 files) |
-| Integrations/MCP tests | 0 | NOT IMPLEMENTED |
+| Frontend tests | 40 (vitest, 5 files) | PASS (2026-12-30); memory/integrations/invite coverage added |
+| Integrations/MCP tests | 19 (`test_mcp_stdio.py`) | PASS (2026-12-30) — real stdio subprocess + HTTP validation |
 | Full suite after Part 1 changes | see report | re-run before commit |
 
 ## 9. Config / keys honesty (backend/.env = 5 keys only)

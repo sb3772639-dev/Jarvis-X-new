@@ -48,10 +48,10 @@ screenshot with 0 console errors). Claims that cannot be proven stay
 
 | Area | Status | Evidence |
 |---|---|---|
-| Backend test suite | **PASS** | **485 passed** (2026-12-30, chunked ~13 min); 41 test files, 474 test functions + 11 parametrized cases = 485 |
+| Backend test suite | **PASS** | **531 passed** (2026-12-30, chunked ~18 min); 44 test files, 512 test functions + 19 parametrized cases = 531 |
 | Frontend build | **PASS** | `npm run build` → **EXIT 0** (last recorded run) |
 | Frontend lint | **PASS** | `npx.cmd eslint` → **0 errors, 0 warnings** — burned down from 53 pre-existing problems (verified live 2026-12-23, Phase G) |
-| Frontend unit tests | **PASS** | vitest 5.1.2 + Testing Library installed; **30 tests in 3 files PASS** (`npm.cmd test`, 2026-12-30; incl. 5 invite-page tests) — baseline, coverage still partial |
+| Frontend unit tests | **PASS** | vitest 5.1.2 + Testing Library installed; **40 tests in 5 files PASS** (`npm.cmd test`, 2026-12-30; incl. invite 5, memory 5, integrations/MCP 5) — coverage still partial |
 | Load baseline | **PASS** (basic) | Locust 2.48.0: 5-user light + 40-user burst, 0 fail, no 429 (2026-12-25, `infra/loadtest/README.md`); multi-machine capacity = NOT IMPLEMENTED (`KNOWN_GAPS` #13) |
 | Documentation | **PASS** (after this phase) | 18 docs in `docs/` (spec §29 asked for 10) — see list below. Note: `docs/MASTER_PLAN.md` §29 still records PARTIAL for the named-docs set; 6 names remain open (§7) |
 | Services running | **PASS** | Verified live 2026-12-22: backend `:8000` `/api/v1/health` → 200; frontend `:3000` → 200; voice listener process running with fresh `voice.log`; Ollama `:11434` → 200 |
@@ -205,8 +205,9 @@ requires a migration head instead of `create_all`.
 
 ## 5. Evidence (proofs collected for this report)
 
-1. **Backend suite:** 485 passed — last recorded full run, 2026-12-30,
-   chunked, ~13 min (incl. Phase H/H2 File Room, OCR + invite tests).
+1. **Backend suite:** 531 passed — last recorded full run, 2026-12-30,
+   chunked, ~18 min (incl. Phase H/H2 File Room, OCR + invite + Anthropic
+   + semantic-memory + MCP-stdio tests).
 2. **Frontend build:** `npm run build` → EXIT 0 (last recorded run).
 3. **Frontend lint (re-verified live 2026-12-23):** `npx.cmd eslint` →
    **0 errors, 0 warnings** — the 53-problem pre-existing debt (38 errors,
