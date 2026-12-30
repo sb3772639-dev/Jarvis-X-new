@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.core.audit import record_audit
+from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.deps import CurrentUser, DbSession, require_permission
 from app.core.errors import NotFound, ValidationFailed
@@ -489,22 +490,37 @@ async def recall_memory(
     scored: list[tuple[float, MemoryEntry]] = []
 
     if query_vec is not None:
-        scored = [
+        floor = settings.memory_recall_min_score
+        embedded_scored = [
             (cosine(query_vec, ev), m)
             for m in rows
             if (ev := load_embedding(m.embedding)) is not None
         ]
-        if not scored:
+        scored = [(s, m) for s, m in embedded_scored if s >= floor]
+        if not embedded_scored:
             mode = "keyword"
             note = (
                 "Koi memory abhi embedded nahi hai — GEMINI_API_KEY set karke "
                 "dobara save karein, phir semantic recall chalega."
             )
+        elif not scored:
+            # Embedded memories exist but none is close enough — gibberish
+            # must not rank confident-looking matches.
+            mode = "keyword"
+            note = (
+                f"Koi memory relevance threshold ({floor}) ke upar nahi mili "
+                "— keyword recall try kiya gaya."
+            )
     else:
         mode = "keyword"
+        # Honest about WHICH failure: no key vs provider unreachable.
+        # (embed_texts returns None for both — logs carry the real cause.)
         note = (
             "Embeddings not configured (GEMINI_API_KEY empty) — "
             "keyword recall is used."
+            if not settings.gemini_api_key else
+            "Embedding provider unreachable or failed — keyword recall is "
+            "used (see server logs for the cause)."
         )
 
     if mode == "keyword":

@@ -68,7 +68,13 @@ class Settings(BaseSettings):
     gemini_fallback_model: str = "gemini-flash-lite-latest"  # on 429/503
     # Embeddings for semantic memory recall (OpenAI-compatible
     # /embeddings endpoint, same Google AI Studio key as chat).
-    gemini_embedding_model: str = "text-embedding-004"
+    # Verified live 2026-12-30: gemini-embedding-001 → 200 (3072-dim);
+    # text-embedding-004 / embedding-001 / text-embedding-006 → 404.
+    gemini_embedding_model: str = "gemini-embedding-001"
+    # Semantic recall drops matches below this cosine similarity.
+    # Verified live 2026-12-30: related queries score 0.76+, unrelated
+    # and gibberish queries 0.45-0.55 — 0.6 sits cleanly in the gap.
+    memory_recall_min_score: float = 0.6
 
     # ----- Voice -----
     whisper_model: str = ""

@@ -111,7 +111,9 @@ async def test_upsert_without_key_reports_embedded_false(client, owner):
 async def test_semantic_recall_ranks_by_cosine(client, owner, monkeypatch):
     h = owner["headers"]
     # Two memories with fixed vectors: query points at the first.
-    vectors = {"budget": [1.0, 0.0], "printer": [0.0, 1.0]}
+    # printer's vector stays above the relevance floor (0.6) so both
+    # results survive thresholding, ordered by cosine.
+    vectors = {"budget": [1.0, 0.0], "printer": [0.8, 0.6]}
 
     async def fake_embed(texts):
         # upsert embeds "key: value"; recall embeds the query
@@ -168,6 +170,51 @@ async def test_semantic_falls_back_when_nothing_embedded(client, owner,
     assert body["mode"] == "keyword"          # honest downgrade
     assert "embedded nahi" in body["note"]
     assert body["results"][0]["key"] == "report_day"
+
+
+async def test_provider_failure_note_is_honest(client, owner, monkeypatch):
+    # Key IS configured but the provider call fails -> the note must not
+    # lie about "key empty"; it says unreachable/failed instead.
+    monkeypatch.setattr(settings, "gemini_api_key", "configured-key")
+
+    async def dead_embed(texts):
+        return None  # simulate HTTP failure inside embed_texts
+
+    monkeypatch.setattr(ai_api, "embed_texts", dead_embed)
+    await _save(client, owner["headers"], "report_day", "har somvar report")
+
+    r = await client.get("/api/v1/ai/memory/recall",
+                         params={"q": "somvar report"},
+                         headers=owner["headers"])
+    body = r.json()
+    assert body["mode"] == "keyword"
+    assert "unreachable or failed" in body["note"]
+    assert "GEMINI_API_KEY empty" not in body["note"]
+    assert body["results"][0]["key"] == "report_day"
+
+
+async def test_threshold_drops_unrelated_semantic_matches(client, owner,
+                                                          monkeypatch):
+    h = owner["headers"]
+    # stored memory embeds to [0,1]; the query embeds to [1,0] — cosine 0.0
+    # is below the relevance floor, so semantic ranking must NOT return a
+    # confident-looking match for gibberish.
+    async def fake_embed(texts):
+        out = []
+        for t in texts:
+            out.append([0.0, 1.0] if t.startswith("stored_memory")
+                       else [1.0, 0.0])
+        return out
+
+    monkeypatch.setattr(ai_api, "embed_texts", fake_embed)
+    await _save(client, h, "stored_memory", "some unrelated value")
+
+    r = await client.get("/api/v1/ai/memory/recall",
+                         params={"q": "qq gibberish zebra"}, headers=h)
+    body = r.json()
+    assert body["mode"] == "keyword"              # honest downgrade
+    assert "threshold" in body["note"]
+    assert body["results"] == []                  # nothing close enough
 
 
 async def test_upsert_after_value_change_refreshes_stored_vector(
