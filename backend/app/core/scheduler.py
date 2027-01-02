@@ -32,6 +32,8 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
+from app.jobs.queue import register_handler
+
 logger = logging.getLogger("jarvis.scheduler")
 
 # Workflows currently executing in this process (prevents overlap).
@@ -237,8 +239,16 @@ async def run_workflow(db, workflow) -> str:
 
 
 async def tick(now: datetime | None = None) -> int:
-    """Scan for due scheduled workflows and run them. Returns runs started."""
+    """Scan for due scheduled workflows and run them. Returns runs started.
+
+    Runs go through the DURABLE job queue (app.jobs.queue): a due
+    workflow is enqueued first and drained in the same tick, so behaviour
+    matches the old inline run — but a crash between enqueue and run no
+    longer loses the work (next tick/startup drains it), failures retry
+    with backoff, and the idempotency key prevents double-scheduling.
+    """
     from app.core.database import SessionLocal
+    from app.jobs.queue import drain, enqueue
     from app.models.work import Workflow
 
     now = now or datetime.now().astimezone()
@@ -272,17 +282,27 @@ async def tick(now: datetime | None = None) -> int:
             _in_flight.add(wf.id)
             started += 1
             try:
-                await run_workflow(db, wf)
-            except Exception:  # noqa: BLE001
-                logger.exception("scheduled workflow %s crashed", wf.name)
+                await enqueue(
+                    db, "workflow.run", {"workflow_id": wf.id},
+                    organization_id=wf.organization_id,
+                    idempotency_key=f"workflow.run:{wf.id}",
+                )
+            except Exception:  # noqa: BLE001 — fall back to direct run
+                logger.exception("enqueue failed for %s; running inline", wf.name)
                 try:
-                    wf.last_status = "error"
-                    wf.last_run_at = datetime.now(timezone.utc)
-                    await db.commit()
+                    await run_workflow(db, wf)
                 except Exception:  # noqa: BLE001
+                    logger.exception("inline workflow %s crashed", wf.name)
                     await db.rollback()
             finally:
                 _in_flight.discard(wf.id)
+
+        # Run everything due now (incl. jobs left pending by an earlier
+        # crash/restart — durability entry point).
+        try:
+            await drain(db)
+        except Exception:  # noqa: BLE001
+            logger.exception("job queue drain failed")
 
     # Scheduled social posts whose publish time has arrived (approved only).
     try:
@@ -342,6 +362,7 @@ async def run_event_workflows(organization_id: str, event_name: str) -> int:
     remain administrator-authored and pass through the normal agent guards.
     """
     from app.core.database import SessionLocal
+    from app.jobs.queue import drain, enqueue
     from app.models.work import Workflow
 
     started = 0
@@ -365,13 +386,39 @@ async def run_event_workflows(organization_id: str, event_name: str) -> int:
             _in_flight.add(workflow.id)
             started += 1
             try:
-                await run_workflow(db, workflow)
+                await enqueue(
+                    db, "workflow.run", {"workflow_id": workflow.id},
+                    organization_id=workflow.organization_id,
+                    idempotency_key=f"workflow.run:{workflow.id}",
+                )
             except Exception:  # noqa: BLE001 — one workflow cannot break a write API
-                logger.exception("event workflow %s crashed for %s", workflow.name, event_name)
-                await db.rollback()
+                logger.exception("enqueue failed for event workflow %s", workflow.name)
+                try:
+                    await run_workflow(db, workflow)
+                except Exception:  # noqa: BLE001
+                    logger.exception("event workflow %s crashed for %s", workflow.name, event_name)
+                    await db.rollback()
             finally:
                 _in_flight.discard(workflow.id)
+        try:
+            await drain(db)
+        except Exception:  # noqa: BLE001
+            logger.exception("job queue drain failed after event %s", event_name)
     return started
+
+
+@register_handler("workflow.run")
+async def _run_workflow_job(db, payload: dict) -> None:
+    """Queue handler: execute the workflow (same guards as a manual run)."""
+    from app.models.work import Workflow
+
+    workflow_id = payload.get("workflow_id")
+    wf = await db.get(Workflow, workflow_id) if workflow_id else None
+    if wf is None:
+        # Honest no-op: workflow was deleted while the job waited.
+        logger.info("workflow job skipped: workflow %s gone", workflow_id)
+        return
+    await run_workflow(db, wf)
 
 
 async def scheduler_loop(stop: asyncio.Event) -> None:

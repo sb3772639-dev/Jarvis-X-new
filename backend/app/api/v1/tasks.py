@@ -492,3 +492,46 @@ async def delete_workflow(
     )
     await db.commit()
     return {"deleted": True}
+
+
+@router.get("/job-queue")
+async def list_job_queue(
+    ctx: Annotated[CurrentUser, Depends(require_permission("task.view"))],
+    db: DbSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> dict:
+    """Durable job queue visibility (honest statuses, org-scoped).
+
+    `pending` jobs are waiting (incl. retry backoff), `running` are in
+    flight, `done` finished, `dead` exhausted their retries with
+    `last_error` kept — nothing is ever silently dropped.
+    """
+    from app.models.queue import JobQueue
+
+    rows = (
+        await db.scalars(
+            select(JobQueue)
+            .where(JobQueue.organization_id == ctx.org_id)
+            .order_by(JobQueue.created_at.desc())
+            .limit(limit)
+        )
+    ).all()
+    counts = dict(
+        (await db.execute(
+            select(JobQueue.status, func.count())
+            .where(JobQueue.organization_id == ctx.org_id)
+            .group_by(JobQueue.status)
+        )).all()
+    )
+    return {
+        "counts": {s: int(counts.get(s, 0))
+                   for s in ("pending", "running", "done", "dead")},
+        "jobs": [
+            {"id": j.id, "kind": j.kind, "status": j.status,
+             "attempts": j.attempts, "max_attempts": j.max_attempts,
+             "run_at": j.run_at.isoformat() if j.run_at else None,
+             "last_error": j.last_error,
+             "created_at": j.created_at.isoformat() if j.created_at else None}
+            for j in rows
+        ],
+    }

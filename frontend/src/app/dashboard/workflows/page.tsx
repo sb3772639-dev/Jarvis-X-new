@@ -31,6 +31,22 @@ type Workflow = {
   created_at: string | null;
 };
 
+type JobQueueJob = {
+  id: string;
+  kind: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  run_at: string | null;
+  last_error: string | null;
+  created_at: string | null;
+};
+
+type JobQueue = {
+  counts: Record<string, number>;
+  jobs: JobQueueJob[];
+};
+
 export default function WorkflowsPage() {
   const { can } = useAuth();
   const canManage = can("workflow.manage");
@@ -55,11 +71,16 @@ export default function WorkflowsPage() {
   const [busy, setBusy] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [queue, setQueue] = useState<JobQueue | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const data = await api<Workflow[]>("/work/workflows");
+      const [data, q] = await Promise.all([
+        api<Workflow[]>("/work/workflows"),
+        api<JobQueue>("/work/job-queue").catch(() => null),
+      ]);
       setItems(Array.isArray(data) ? data : []);
+      setQueue(q);
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load");
@@ -474,6 +495,33 @@ export default function WorkflowsPage() {
             </Card>
           ))}
         </div>
+      )}
+
+      {queue && (
+        <Card className="mt-6">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-semibold uppercase tracking-wider text-jx-muted">
+              Durable job queue
+            </span>
+            <span className="text-xs text-jx-muted">
+              restart-safe · failed jobs retry with backoff, then stay visible as dead (never dropped)
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-4 text-xs text-jx-muted">
+            <span>pending: <strong className="text-white">{queue.counts.pending ?? 0}</strong></span>
+            <span>running: <strong className="text-white">{queue.counts.running ?? 0}</strong></span>
+            <span>done: <strong className="text-white">{queue.counts.done ?? 0}</strong></span>
+            <span>dead: <strong className="text-white">{queue.counts.dead ?? 0}</strong></span>
+          </div>
+          {queue.jobs.filter((j) => j.status === "dead").slice(0, 5).map((j) => (
+            <div key={j.id} className="mt-2 rounded border border-red-500/30 bg-red-500/5 p-2 text-xs">
+              <strong className="text-red-300">{j.kind}</strong>{" "}
+              <span className="text-jx-muted">
+                attempts {j.attempts}/{j.max_attempts} · {j.last_error ?? "no error recorded"}
+              </span>
+            </div>
+          ))}
+        </Card>
       )}
     </div>
   );
