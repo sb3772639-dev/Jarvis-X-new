@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -46,6 +46,25 @@ def _engine_kwargs() -> dict:
 
 engine = create_async_engine(settings.database_url, **_engine_kwargs())
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+
+
+if settings.is_sqlite and ":memory:" not in settings.database_url:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _sqlite_pragmas(dbapi_conn, _record) -> None:
+        """Har nayi connection par WAL + busy_timeout.
+
+        WAL ka farq: readers aur writer ek dusre ko BLOCK nahi karte —
+        rollback-journal (delete) mode mein ek writer saari doosri
+        connections ko rok deta tha, jisse requests hang ho kar reh jaati
+        thein (E2E mein "Loading…" hamesha ke liye). WAL file par persist
+        hota hai; yeh sirf nayi/fresh DBs ke liye guard hai.
+        """
+        cur = dbapi_conn.cursor()
+        try:
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA busy_timeout=5000")
+        finally:
+            cur.close()
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
