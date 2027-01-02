@@ -1,10 +1,10 @@
 # TESTING.md — How testing works in Jarvis X
 
-> **Date:** 2026-12-26
+> **Date:** 2026-12-26 (last verified 2027-01-02)
 > **Status vocabulary (used everywhere):** PASS / FAIL / BLOCKED / NOT IMPLEMENTED / PARTIAL
-> **Scope:** backend pytest suite, frontend verification (Phase G pending), live/manual smoke.
+> **Scope:** backend pytest suite, frontend verification (Phase G done), E2E UI, live/manual smoke.
 > Every number in this document was produced by grepping the repo or by a live
-> check performed on 2026-12-30. The full-suite result (**531 passed**) is
+> check performed on 2027-01-02. The full-suite result (**544 passed**) is
 > the last recorded run, cited as evidence.
 
 ---
@@ -13,14 +13,14 @@
 
 | What | Command | Status |
 |---|---|---|
-| Backend full suite | `cd backend` → `.venv/Scripts/python.exe -m pytest -q` | PASS — **531 passed** (2026-12-30, 44 files, ~18 min in 3 chunks of 12-20 files; single-run full pytest works too) |
+| Backend full suite | `cd backend` → `.venv/Scripts/python.exe -m pytest -q` | PASS — **544 passed** (2027-01-02, 45 files, single background run, 12m14s; includes durable queue `test_job_queue.py` 13) |
 | Single backend suite | `.venv/Scripts/python.exe -m pytest -q tests/test_taskgraph.py` | PASS |
-| Frontend build | `cd frontend` → `npm run build` | PASS — EXIT 0 (2026-12-30) |
+| Frontend build | `cd frontend` → `npm run build` | PASS — EXIT 0 (2027-01-02, 41 routes incl. `/dashboard/youtube` + `/dashboard/whatsapp`) |
 | Frontend lint | `cd frontend` → `npx.cmd eslint` | PASS — 0 errors, 0 warnings (53-problem debt burned down 2026-12-23, Phase G) |
-| Frontend unit tests | `cd frontend` → `npm.cmd test` | PASS — 40 passed in 5 files (vitest 5.1.2 + Testing Library, 2026-12-30; +5 invite, +5 memory, +5 integrations/MCP) |
+| Frontend unit tests | `cd frontend` → `npm.cmd test` | PASS — 58 passed in 9 files (vitest 5.1.2 + Testing Library, 2027-01-02; +4 workflows queue card, +5 tasks project CRUD, +4 YouTube page, +5 WhatsApp page) |
+| E2E UI automation | `cd frontend` → `npm.cmd run test:e2e` | PASS — Playwright 3/3 (real Chromium): auth guard redirect, UI register→dashboard, login→nav incl. new YouTube/WhatsApp pages; honest skip when servers down; ran green twice back-to-back (2027-01-02). Not in `npm test` (separate `test:e2e` script, CI unaffected) |
 | CI (GitHub Actions) | push → Actions | PASS — run 49 (`7fc628d`): backend pytest + frontend build + desktop self-test all green (2026-12-30); failures surface as `::error::` annotations on the public run page |
 | Load tests | Locust 2.48.0 basic baseline | PASS — 5-user light (63 reqs, 0 fail, p50 1.1s) + 40-user burst (72 reqs, 0 fail, no 429); server direct probes 54-231ms during burst; results `infra/loadtest/README.md` (2026-12-25). Multi-machine capacity = NOT IMPLEMENTED |
-| E2E browser automation | — | NOT IMPLEMENTED |
 
 Platform note: this is a **Windows** dev machine. All commands below are the
 PowerShell/Windows variants.
@@ -36,15 +36,16 @@ cd "C:\Users\ADMIN\Documents\Default Project\backend"
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-- Full suite: **531 passed** (last recorded run: 2026-12-30, 44 files,
-  chunked in 3 runs of 20/12/12 files — the shell caps a single run at
-  10 min; includes Phase H/H2 `test_file_room.py` 8 + Phase H3
-  `test_fs_browser.py` 3 + `test_file_versioning.py` 2 +
-  `test_folder_sharing.py` 4 + invite `test_auth.py` 9 +
-  `test_ocr_extraction.py` 5 + Anthropic `test_anthropic.py` 13 +
-  memory `test_memory_recall.py` 14 + MCP stdio `test_mcp_stdio.py` 19
-  tests). **Never run two pytest processes at once** — conftest unlinks
-  the shared `jarvis_pytest.db`.
+- Full suite: **544 passed** (last recorded run: 2027-01-02, 45 files,
+  single background run via `run_all.ps1`, 12m14s — the shell's 10-min
+  foreground cap is why it runs in the background; never two pytest
+  processes at once — conftest unlinks the shared `jarvis_pytest.db`;
+  includes durable queue `test_job_queue.py` 13 + Phase H/H2
+  `test_file_room.py` 8 + Phase H3 `test_fs_browser.py` 3 +
+  `test_file_versioning.py` 2 + `test_folder_sharing.py` 4 + invite
+  `test_auth.py` 9 + `test_ocr_extraction.py` 5 + Anthropic
+  `test_anthropic.py` 13 + memory `test_memory_recall.py` 14 + MCP stdio
+  `test_mcp_stdio.py` 19 tests).
 - One file: `.venv\Scripts\python.exe -m pytest -q tests/test_taskgraph.py`
 - `backend/pytest.ini` sets `asyncio_mode = auto`, `testpaths = tests`,
   `filterwarnings = ignore::DeprecationWarning`. Because of `auto` mode,
@@ -105,10 +106,10 @@ panel patches `_jarvis_dir`), so no test ever touches the user's real
 
 Counts are `def test_` / `async def test_` definitions per file.
 **Parametrized tests make these file counts approximate** — pytest reports
-**531 collected/passed** total. Arithmetic check: **512 test functions**
-across 44 files + two parametrized functions (`test_parse_rejects_bad_graphs`,
+**544 collected/passed** total. Arithmetic check: **525 test functions**
+across 45 files + two parametrized functions (`test_parse_rejects_bad_graphs`,
 12 cases, and `test_validate_command_rejects_bad_argv`, 9 cases)
-expanding +19 = **531**, matching the recorded run exactly.
+expanding +19 = **544**, matching the recorded run exactly.
 
 | # | File | Test functions | Coverage summary |
 |---|---|---|---|
@@ -156,7 +157,8 @@ expanding +19 = **531**, matching the recorded run exactly.
 | 42 | test_anthropic.py | 13 | Anthropic provider: official Messages API shape (system top-level, `input_schema` tools, content-block replies), SSE deltas, fallback chain, honest status |
 | 43 | test_memory_recall.py | 14 | Semantic memory: Gemini embeddings upsert, cosine ranking, relevance floor (gibberish dropped), honest keyword/no-key notes, vector refresh |
 | 44 | test_mcp_stdio.py | 11 (+9 param.) | MCP stdio: argv validation (9 bad cases), real-subprocess client, register/probe/allowlist/activate E2E, HTTPS rules |
-| | **Total** | **512 functions** | **+19 parametrized cases = 531 passed** |
+| 45 | test_job_queue.py | 13 | Durable job queue: enqueue/claim/complete/fail, backoff, dead-letter, idempotency dedupe (active only), stale-lock recovery, worker drain, `GET /work/job-queue` RBAC (2027-01-02) |
+| | **Total** | **525 functions** | **+19 parametrized cases = 544 passed** |
 
 (`conftest.py` and `__init__.py` are not test files.)
 
@@ -330,7 +332,7 @@ backend `:8000` → 200, frontend `:3000` → 200, Ollama `:11434` → 200.
 | Frontend unit/component tests (vitest) | **PASS** (baseline) | 30 tests / 3 files (2026-12-30); coverage still partial — `format.ts` + `DataTable` + invite page |
 | Frontend lint debt (53 problems) | **PASS** (resolved) | Burned down to 0/0 on 2026-12-23 (Phase G) |
 | Load / performance testing (Locust/k6 baseline) | **PASS** (basic) | Locust 2.48.0 baseline 2026-12-25 (`infra/loadtest/README.md`); multi-machine capacity = NOT IMPLEMENTED — `docs/KNOWN_GAPS.md` #13 |
-| E2E browser automation (Playwright-driven UI tests) | NOT IMPLEMENTED | `docs/MASTER_PLAN.md` §28 gap list |
+| E2E browser automation (Playwright-driven UI tests) | **PASS** | Playwright 3/3 (`frontend/e2e/smoke.spec.ts`, `npm.cmd run test:e2e`) — guard, UI register, login→nav incl. YouTube/WhatsApp; 2 consecutive green runs 2027-01-02; honest skip when servers down |
 | Docker image builds | NOT IMPLEMENTED | `docs/KNOWN_GAPS.md` #7 — Docker not installed; `infra/Dockerfile.*` never executed |
 | CI pipeline execution | **PASS** | GitHub Actions run 49 (`7fc628d`, 2026-12-30): all 3 jobs green — backend pytest, frontend build, desktop self-test; failures annotated via `::error::` on the public run page — `docs/KNOWN_GAPS.md` #8 |
 | PostgreSQL migration apply + RLS verification | NOT IMPLEMENTED | `docs/KNOWN_GAPS.md` #11 — Alembic baseline only; RLS never verified |
@@ -344,18 +346,18 @@ backend `:8000` → 200, frontend `:3000` → 200, Ollama `:11434` → 200.
 
 | Area | Status | Evidence |
 |---|---|---|
-| Backend suite | **PASS** | 531 passed (2026-12-30, chunked, ~18 min); 44 files / 512 functions + 19 parametrized cases = 531 |
+| Backend suite | **PASS** | 544 passed (2027-01-02, single background run, 12m14s); 45 files / 525 functions + 19 parametrized cases = 544 |
 | Test isolation & secret hygiene | **PASS** | `conftest.py`: file DB + NullPool, `APP_ENV=test`, secrets scrubbed, `GEMINI_API_KEY` emptied, rate limits raised |
 | Task-graph honesty | **PASS** | 29 tests + 2 live runs (completed parallel + honest timeout/skip) |
 | Self-recovery | **PASS** | 15 tests + live `jarvis.resume` log lines (2026-12-22) |
 | Voice panel | **PASS** | 10 tests incl. desktop drift guard |
 | WhatsApp (desktop flow) | **PASS** | 35 tests; live flow proofs recorded in `docs/MASTER_PLAN.md` §0 |
 | WhatsApp Cloud API / email / payments live paths | **BLOCKED** | Keys absent (`docs/KEY_SETUP.md`) |
-| Frontend build | **PASS** | `npm run build` EXIT 0 (last recorded run) |
+| Frontend build | **PASS** | `npm run build` EXIT 0 (2027-01-02, 41 routes) |
 | Frontend lint | **PASS** | 0 errors, 0 warnings (was 53 problems — burned down 2026-12-23, Phase G) |
-| Frontend unit tests | **PASS** | 25 passed (vitest 5.1.2, 2 files: `format.test.ts` 18 + `DataTable.test.tsx` 7), `npm.cmd test`, 2026-12-23 |
+| Frontend unit tests | **PASS** | 58 passed (vitest 5.1.2, 9 files, `npm.cmd test -- --run`, 2027-01-02) |
 | Load baseline | **PASS** (basic) | Locust light + burst, 0 fail (2026-12-25); multi-machine capacity pending — `KNOWN_GAPS` #13 |
-| E2E UI automation | **NOT IMPLEMENTED** | `MASTER_PLAN` §28 gap list |
+| E2E UI automation | **PASS** | Playwright `npm.cmd run test:e2e`: 3/3 real-Chromium tests (guard, UI register, login→nav incl. YouTube/WhatsApp), 2 consecutive green runs (2027-01-02); honest skip when servers down |
 | Live smoke (health, graphs, listener, boot) | **PASS** | §4 — all verified on this machine, 2026-12-22 |
 
 ---

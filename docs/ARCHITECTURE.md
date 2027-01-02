@@ -65,7 +65,7 @@
 | Validation | Pydantic v2 | |
 | DB (dev) | SQLite (WAL) | zero-config, file-based |
 | DB (prod) | PostgreSQL 16+ | Alembic baseline exists; PostgreSQL/RLS not verified |
-| Jobs | In-process asyncio scheduler | Schedule + four event triggers; durable queue pending |
+| Jobs | In-process asyncio scheduler + durable DB job queue | Schedule + four event triggers; queue rows survive restart, retry/backoff, dead-letter, idempotency (single process — no distributed workers) |
 | AI | Ollama (local) + OpenAI-compatible cloud adapters | |
 | Voice | Web Speech API (browser STT/TTS) + optional local Whisper | |
 | Desktop agent | Python Windows CLI (approval + local-policy gated) | |

@@ -48,10 +48,11 @@ screenshot with 0 console errors). Claims that cannot be proven stay
 
 | Area | Status | Evidence |
 |---|---|---|
-| Backend test suite | **PASS** | **531 passed** (2026-12-30, chunked ~18 min); 44 test files, 512 test functions + 19 parametrized cases = 531 |
-| Frontend build | **PASS** | `npm run build` → **EXIT 0** (last recorded run) |
+| Backend test suite | **PASS** | **544 passed** (2027-01-02, single background run 12m14s); 45 test files, 525 test functions + 19 parametrized cases = 544 |
+| Frontend build | **PASS** | `npm run build` → **EXIT 0** (2027-01-02, 41 routes) |
 | Frontend lint | **PASS** | `npx.cmd eslint` → **0 errors, 0 warnings** — burned down from 53 pre-existing problems (verified live 2026-12-23, Phase G) |
-| Frontend unit tests | **PASS** | vitest 5.1.2 + Testing Library installed; **40 tests in 5 files PASS** (`npm.cmd test`, 2026-12-30; incl. invite 5, memory 5, integrations/MCP 5) — coverage still partial |
+| Frontend unit tests | **PASS** | vitest 5.1.2 + Testing Library; **58 tests in 9 files PASS** (`npm.cmd test -- --run`, 2027-01-02; incl. invite 5, memory 5, integrations/MCP 5, workflows queue 4, tasks CRUD 5, YouTube 4, WhatsApp 5) |
+| E2E UI automation | **PASS** | Playwright `npm.cmd run test:e2e` → **3/3 PASS** twice back-to-back (2027-01-02): guard redirect, UI register→dashboard, login→nav incl. YouTube/WhatsApp; honest skip when servers down |
 | Load baseline | **PASS** (basic) | Locust 2.48.0: 5-user light + 40-user burst, 0 fail, no 429 (2026-12-25, `infra/loadtest/README.md`); multi-machine capacity = NOT IMPLEMENTED (`KNOWN_GAPS` #13) |
 | Documentation | **PASS** (after this phase) | 18 docs in `docs/` (spec §29 asked for 10) — see list below. Note: `docs/MASTER_PLAN.md` §29 still records PARTIAL for the named-docs set; 6 names remain open (§7) |
 | Services running | **PASS** | Verified live 2026-12-22: backend `:8000` `/api/v1/health` → 200; frontend `:3000` → 200; voice listener process running with fresh `voice.log`; Ollama `:11434` → 200 |
@@ -94,7 +95,7 @@ a status change. Totals: **11 PASS, 20 PARTIAL, 0 FAIL.**
 | 2 | Hardware-aware design (8GB, zero budget) | **PARTIAL** | Lazy Ollama (`qwen2.5:3b`), in-process scheduler, no model-storm. **Gap:** CPU/RAM monitoring = health page only; no idle-worker shutdown policy beyond the scheduler |
 | 10 | Chief orchestrator | **PARTIAL** | Orchestrator + instant ack + background dispatch (mic never blocks) + task records. **Gaps at audit:** dependency-graph execution, parallel independent subtasks, pause/resume¹ |
 | 11 | Multi-agent system | **PARTIAL** | Jarvis Brain + specialist agents, RBAC, audit, on-demand activation. **Gaps:** formal input/output schemas per agent, structured inter-agent messages, conflict detection, quality-review step |
-| 13 | Backend/DB/API completion | **PARTIAL** | 25 routers, RBAC, audit, WebSocket, rate limit, alembic baseline. **Gaps:** PostgreSQL apply/RLS unverified, WS events only for notifications, durable job queue |
+| 13 | Backend/DB/API completion | **PARTIAL** | 25 routers, RBAC, audit, WebSocket, rate limit, alembic baseline + durable job queue (DB rows, retry/backoff, dead-letter, idempotency, stale-lock recovery, `GET /work/job-queue`, 13 tests). **Gaps:** PostgreSQL apply/RLS unverified, WS events only for notifications |
 | 14 | Memory & personal context | **PASS** | Memory page (inspect/correct/delete, per-user), chat persistence, no secrets in memory |
 | 15 | Health + self-recovery | **PARTIAL** | Health page (15s probes, hardware), mic self-heal, AI provider chain fallback, resume detector (wall-clock gap → DB pool + Redis reset), listener WinError-64 retry, process watchdog (backend+listener, cooldown, boot script §8) — `test_self_recovery.py` **15/15**. **Gap:** task-recovery-on-restart |
 | 27 | Error handling & recovery | **PARTIAL** | Structured errors + honest messages everywhere. **Gaps:** partial-execution reporting granularity, queue recovery |
@@ -205,10 +206,12 @@ requires a migration head instead of `create_all`.
 
 ## 5. Evidence (proofs collected for this report)
 
-1. **Backend suite:** 531 passed — last recorded full run, 2026-12-30,
-   chunked, ~18 min (incl. Phase H/H2 File Room, OCR + invite + Anthropic
-   + semantic-memory + MCP-stdio tests).
-2. **Frontend build:** `npm run build` → EXIT 0 (last recorded run).
+1. **Backend suite:** 544 passed — last recorded full run, 2027-01-02,
+   single background run, 12m14s (incl. durable job queue `test_job_queue.py`
+   13, Phase H/H2 File Room, OCR + invite + Anthropic + semantic-memory +
+   MCP-stdio tests).
+2. **Frontend build:** `npm run build` → EXIT 0 (2027-01-02).
+3. **Frontend tests:** 58 vitest (9 files) + Playwright E2E 3/3 (2027-01-02).
 3. **Frontend lint (re-verified live 2026-12-23):** `npx.cmd eslint` →
    **0 errors, 0 warnings** — the 53-problem pre-existing debt (38 errors,
    15 warnings) was burned down during Phase G on 2026-12-23.

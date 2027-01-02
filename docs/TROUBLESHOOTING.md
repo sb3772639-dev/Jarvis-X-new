@@ -115,12 +115,13 @@ cd backend
 ```
 
 `backend/pytest.ini` sets `asyncio_mode = auto` and `testpaths = tests`.
-Expected result: **531 passed** (2026-12-30 chunked full-suite run; earlier
-checkpoints expected 485/478/469/465/461). The repo contains
-512 `def test_` functions across 44 files, and `docs/MASTER_PLAN.md` records the
+Expected result: **544 passed** (2027-01-02 single background run; earlier
+checkpoints expected 531/485/478/469/465/461). The repo contains
+525 `def test_` functions across 45 files, and `docs/MASTER_PLAN.md` records the
 2026-12-21 baseline as 407 passed. Trust your own run's summary line.
-If your shell caps commands at 10 minutes, run the suite in 3 chunks
-(20/12/12 test files) — the recorded run took ~18 min total.
+If your shell caps foreground commands at 10 minutes, run the suite as **one
+background process** (e.g. `powershell -File run_all.ps1`) — never two pytest
+processes at once (they share `jarvis_pytest.db`).
 
 If tests hang right after you added one: confirm you did not set `APP_ENV` or
 `DATABASE_URL` yourself — `conftest.py` must set them **before any app import**

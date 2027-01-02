@@ -27,12 +27,17 @@ chunein; supported event ke baghair workflow save nahi hoti. Run creator ke
 role, tenant scope, agent guards, approvals aur emergency stop ke saath hota
 hai.
 
-**Abhi ki had:** Sirf ye chaar events wired hain. Event workflows in-process
-background task mein chalti hain; process restart/crash par queued event kho
-sakta hai. Durable queue, retry aur duplicate-event idempotency abhi nahi.
+**Abhi ki had:** Sirf ye chaar events wired hain. Ab har run durable queue
+(`app/jobs/queue.py`, DB rows) mein save hota hai — process restart/crash ke
+baad bhi `tick()` row dobara claim kar ke chalata hai, failures exponential
+backoff (30s base) ke saath retry hote hain, zyada fail = dead-letter mein
+`last_error` ke saath visible (kabhi drop nahi), aur duplicate event
+active-row idempotency se drop hote hain. Worker **in-process** hai —
+distributed/multi-machine workers nahi. Proof: `test_job_queue.py` 13/13 +
+`GET /work/job-queue` + Workflows page queue card (2027-01-02).
 
-**Aage:** Event outbox/queue, retries, idempotency aur baqi company events
-ke liye hooks add karne hain.
+**Aage:** Baqi company events ke liye hooks, aur (zaroorat parne par)
+distributed workers.
 
 ---
 
@@ -190,8 +195,8 @@ Har do hisse alag-alag test hue hain, jor nahi.
 **Kya hai:** `redis` requirements mein, config mein `redis_url`.
 
 **Kya nahi hai:** Redis ab shared rate-limit ke liye use hota hai. Job queue
-aur cache abhi implement nahi; background event workflows request ke andar
-chalti hain. Session store SQL database mein hai.
+ab **DB-backed durable queue** se chalta hai (in-process drain; Redis-based
+queue nahi) — cache abhi implement nahi. Session store SQL database mein hai.
 
 **Asar:** Sab kuch chalta hai, lekin **multi-instance scale** par shared state
 nahi hogi (rate-limit aur session ke liye).
@@ -614,7 +619,7 @@ quiet-voice capture, room-noise ignore, autogain, local chitchat ×2) +
 
 | # | Cheez | Status |
 |---|---|---|
-| 1 | Scheduled workflows auto-run | 🟡 Schedule + 4 CRM/task events; queue/retries pending |
+| 1 | Scheduled workflows auto-run | 🟢 Schedule + 4 CRM/task events; durable queue + retry/backoff + dead-letter + idempotency live (2027-01-02) |
 | 2 | Redis-backed rate limiting | 🟢 Shared sliding window; dev fallback |
 | 3 | UI translation (English/Urdu/Roman Urdu) | 🟡 Chat only |
 | 4 | Real payments (Stripe/JazzCash/Easypaisa) | ⚪ Needs credentials |
@@ -883,8 +888,9 @@ har feature real backend endpoint ya real external API call karta hai
 5. 🟡 **GUI automation (Part 14):** pyautogui / UIAutomation / OCR
    integrate nahi — desktop agent ke 23 actions (open/type/read/file
    ops + window list/focus/minimize/maximize/close) tak mehdood.
-6. 🟡 **Workflow engine:** queue/retries/parallel branches nahi
-   (sequential `run_workflow`); visual builder = form + raw JSON
+6. 🟡 **Workflow engine:** parallel branches nahi (sequential
+   `run_workflow`); queue/retries ab durable DB queue se live (backoff +
+   dead-letter + idempotency, 13 tests); visual builder = form + raw JSON
    textarea, drag-drop canvas nahi.
 7. 🟡 **Self-healing (Part 24):** ab PARTIAL-advanced: process
    watchdog (`infra/jarvis_watchdog.py` — backend health 3-strike

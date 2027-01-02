@@ -123,9 +123,11 @@ account lock nahi hota — bas code dobara generate karein.
 
 **Event workflow:** Trigger mein `event` chunein, phir lead create/update ya
 task create/status-change select kar ke automatic run enable karein. Event
-workflow har matching change par chalegi. Is waqt sirf ye chaar events hain;
-workflow background mein chalti hai. Server restart ke waqt event miss ho sakta
-hai; durable queue abhi nahi hai.
+workflow har matching change par chalegi. Is waqt sirf ye chaar events hain.
+Har run ab **durable queue** mein DB row ban kar save hota hai — server
+restart/crash ke baad bhi apne aap dobara chalta hai, fail hone par retry
+hote hain, aur zyada fail = Workflows page ki queue card par `dead` list mein
+dikhte hain (`GET /work/job-queue`).
 
 **Daily scheduler kaise set karein (apne aap kaam):**
 1. **+ New workflow** → **Simple — apni zubaan mein** mode chunein.

@@ -44,14 +44,14 @@ Honesty notes:
 | Memory (key/value + **semantic recall**) | P | P | memory_entries (+embedding) | `/ai/memory`×4 (`GET /memory/recall`) | record_memory embeds via Gemini `gemini-embedding-001` | Gemini embeddings (live PASS 2026-12-30) | P (recall card) | 23 | PASS | keyword fallback when embeddings unavailable; relevance floor 0.6 drops gibberish |
 | Agents / orchestrator (15 agents, 27 tools + MCP) | P | P | agent_runs, approvals | 15 `/agents` | orchestrator.py 2378 lines | MCP dynamic tools | P | ~40 | PASS | single sequential loop; no dependency graph/concurrency limits |
 | Command registry (keyword, no-LLM fast path) | — | P | — | — | TOOLS registry | — | — | covered in voice tests | PASS | simple=local, complex=LLM wired in voice loop |
-| Workflow scheduler | P | P | workflows | run/toggle | runs agent per step | — | P | 15 | PARTIAL | **in-process asyncio** (60s tick); no durable queue/retries/idempotency; 4 event triggers only |
-| Durable job queue / worker | — | **app/jobs empty** | — | 0 | — | — | — | — | NOT IMPLEMENTED | Celery/RQ/arq absent; restart loses pending work |
+| Workflow scheduler | P | P | workflows | run/toggle | runs agent per step | — | P | 15+13 | PASS | in-process asyncio (60s tick) now backed by the **durable job queue** (DB rows survive restart, retries+backoff, idempotency); still single-process — no distributed workers; 4 event triggers only |
+| Durable job queue / worker | P | P | job_queue | `GET /work/job-queue` | workflow.run handler | DB-backed (no Celery needed) | P (queue card on Workflows page) | 13 | PASS | in-process worker (scheduler drains it), at-least-once semantics, single machine; distributed workers = not planned |
 
 ## 3. Work / business departments
 
 | Feature | FE | BE | DB | API | Agent | Integration | UI | Test | Status | Remaining work |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Tasks / projects / workflows CRUD | P (create-heavy) | P | projects, tasks, workflows | 14 `/work` | list/create_task | — | P | 21 | PARTIAL | no deps/retries/verification engine; visual builder = raw JSON; FE edit flows thin |
+| Tasks / projects / workflows CRUD | P (create + project CRUD edit/delete) | P | projects, tasks, workflows | 14 `/work` | list/create_task | — | P | 26 | PARTIAL | no deps/retries/verification engine; visual builder = raw JSON; FE task edit/delete thin |
 | CRM (leads/customers/deals) | P | P | leads, customers, deals | 13 `/crm` | crm_summary, list_leads | event workflows | P (DataTable create-only) | 6 | PARTIAL | logic in router (no service layer); FE edit/delete incomplete |
 | Outreach / client finder | P | P | leads | 6 `/outreach` | find_clients, draft_followup | **Hunter/Places/SMTP keys absent** | P | ~8 | BLOCKED | finder → `not_configured`; follow-up = reminder only (no mail) |
 | Social publishing + scheduler | P | P | social_posts | 8 `/social` | create_social_post | **FB/IG/X/LI tokens absent** | P | 55 | BLOCKED | publish/analytics `not_configured` w/o keys; IG/LI scopes limited |
@@ -69,7 +69,7 @@ Honesty notes:
 | In-app notifications + WS | P | P | notifications | 3 + `/ws` | triggers from e-stop/approvals | — | P | 14 | PASS | no email/push channel |
 | Uptime monitors + daily summary | P | P | site_monitors, checks, daily_summary_logs | 5 `/monitors` | — | HTTP probes | P | 10 | PASS | runs even during e-stop (documented); no external alerts |
 | Video render (script→TTS→slides→ffmpeg) | P | P | video_jobs | 8 `/video` | video agent | edge-tts/SAPI, ffmpeg | P | 19 | PARTIAL | jobs = in-process `_TASKS`, lost on restart; ffmpeg required |
-| YouTube **upload** (OAuth + resumable) | P | P | integration_connections | 3 `/video/youtube` | video agent | **google_client_id/secret absent** | P | 19 | BLOCKED | flow coded, keys missing; no analytics/scheduling |
+| YouTube **upload** (OAuth + resumable) | P (dedicated `/dashboard/youtube` page + nav) | P | integration_connections | 3 `/video/youtube` | video agent | **google_client_id/secret absent** | P | 19+4 | BLOCKED | flow coded, keys missing; page shows honest not-configured state + upload queue; callback redirect → `/dashboard/youtube` (2027-01-02); no analytics/scheduling |
 
 ## 4. Integrations
 
@@ -112,7 +112,7 @@ Honesty notes:
 | Duplicate-send block (15 min, sha256) | — | — | sent_log.json | — | — | — | — | 11 | PASS (unit) | — |
 | Failed-message recovery (pending_messages.json + "whatsapp retry") | — | — | pending | — | — | — | — | 11 | PASS (unit) | — |
 | Allowlist / pre-approved trusted rules (default OFF) | — | — | whatsapp_rules.json | — | — | — | — | 11 | PASS (unit) | user configures |
-| Backend WhatsApp **Cloud API** (Meta) tool + approval action | — | P | approval row only | via tool only | whatsapp_send | **token absent** | — | 15 | BLOCKED | outbound text only; no webhook/inbound, no delivery-status, no media |
+| Backend WhatsApp **Cloud API** (Meta) tool + approval action | P (dedicated `/dashboard/whatsapp` page + nav) | P | approval row only | via tool only | whatsapp_send | **token absent** | P (status/pending/audit display) | 15+5 | BLOCKED | outbound text only; no webhook/inbound, no delivery-status, no media; page never sends — approvals only (2027-01-02) |
 | No WhatsApp policy/auth bypass | — | — | — | — | — | — | — | 11 | PASS | deep-link only, by design |
 
 ## 7. Frontend (31 routes audited)
@@ -121,13 +121,13 @@ Honesty notes:
 |---|---|---|
 | Routing/auth guard/layout (33 pages incl. auth) | PASS | — |
 | API client layer | PASS | — |
-| **Frontend tests** | **PASS** | 40 vitest tests across 5 files (2026-12-30) |
+| **Frontend tests** | **PASS** | 58 vitest tests across 9 files (2027-01-02) + Playwright E2E 3/3 (`npm run test:e2e`, separate script) |
 | Accept-invite page | PASS | `/invite` page + invite-info endpoint (2026-12-30); 5 vitest + 2 BE tests + live browser proof |
-| Project CRUD UI | PARTIAL | create-only |
+| Project CRUD UI | PASS | create/edit/delete + status + task counts, `can("project.manage")` gated (2027-01-02, 5 vitest) |
 | DataTables (CRM/HR/finance/inventory) | PARTIAL | create-only, edit/delete thin |
-| Voice page | PARTIAL | mostly static; no live latency/mic-device UI |
-| YouTube / WhatsApp dedicated pages | NOT IMPLEMENTED | flows are voice/desktop-side |
-| Emoji nav icons | PARTIAL | monochrome icon migration pending |
+| Voice page | PASS | live 4s polling: mic/latency/device data real (recon 2027-01-02, no static-only gap) |
+| YouTube / WhatsApp dedicated pages | PASS | `/dashboard/youtube` (channel status + upload queue + OAuth callback `?yt=`) + `/dashboard/whatsapp` (honest status + pending approvals + audit trail), nav + 9 vitest + E2E nav checks (2027-01-02) |
+| Emoji nav icons | PARTIAL | kanji/geometric outliers normalized to standard emoji (2027-01-02); full monochrome icon migration still pending |
 | Mock data found | none (PASS) | — |
 
 ## 8. Tests (fresh this session)
@@ -138,8 +138,10 @@ Honesty notes:
 | `test_voice_controls.py` (updated for Phase 2) | 32 | PASS |
 | `test_voice_phase23.py` (new: endpoint/latency/dispatch/media) | 12 | PASS |
 | `test_whatsapp_flow.py` (new: approval/dedupe/recovery) | 11 | PASS |
-| Frontend tests | 40 (vitest, 5 files) | PASS (2026-12-30); memory/integrations/invite coverage added |
+| Frontend tests | 58 (vitest, 9 files) | PASS (2027-01-02); +workflows queue card, tasks project CRUD, YouTube page, WhatsApp page |
+| E2E UI (Playwright) | 3 (`e2e/smoke.spec.ts`) | PASS (2027-01-02, 2 consecutive runs) — guard redirect, UI register→dashboard, login→nav incl. YouTube/WhatsApp; honest skip when servers down |
 | Integrations/MCP tests | 19 (`test_mcp_stdio.py`) | PASS (2026-12-30) — real stdio subprocess + HTTP validation |
+| Durable job queue tests | 13 (`test_job_queue.py`) | PASS (2027-01-01) — enqueue/dedupe/claim/retry/dead/stale-recovery/API |
 | Full suite after Part 1 changes | see report | re-run before commit |
 
 ## 9. Config / keys honesty (backend/.env = 5 keys only)

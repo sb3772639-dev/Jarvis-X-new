@@ -314,15 +314,18 @@ cd backend
   limits) in `backend/tests/conftest.py` — a stray `backend/.env` cannot leak
   real cloud keys into tests (they blank `GEMINI_API_KEY` explicitly).
 - CI runs the same `pytest -q` on Python 3.12 (`.github/workflows/ci.yml`).
-- **Expected count: 531 passed** (2026-12-30 chunked run in this checkout;
-  was 485/478/469/465/461 before). This repo contains **512 `def test_`
-  functions** across 44 test files (plus
+- **Expected count: 544 passed** (2027-01-02 single background run in this
+  checkout; was 531/485/478/469/465/461 before). This repo contains **525
+  `def test_` functions** across 45 test files (plus
   parametrized cases), and `docs/MASTER_PLAN.md` records **407 passed** as the
   2026-12-21 baseline. Take the authoritative number from your own run.
-- First run takes minutes (MASTER_PLAN recorded 773s for 407 tests).
+- First run takes minutes (MASTER_PLAN recorded 773s for 407 tests); the full
+  suite now runs ~12 min as **one** background pytest — never two at once
+  (shared `jarvis_pytest.db`).
 
-Frontend tests: **NOT IMPLEMENTED** — `docs/MASTER_PLAN.md` Phase G (§28) is still
-pending (Vitest not installed, no component tests, no load baseline).
+Frontend tests: **PASS** — 58 vitest tests in 9 files (`npm.cmd test`), plus
+Playwright E2E 3/3 (`npm.cmd run test:e2e`, needs :8000/:3000 up, honest skip
+otherwise). See `docs/TESTING.md`.
 
 ---
 
