@@ -33,6 +33,8 @@ type Project = {
   id: string;
   name: string;
   status: string;
+  priority: string;
+  description: string | null;
 };
 
 type Specialist = {
@@ -108,6 +110,13 @@ function blankNode(): DraftNode {
 
 const STATUSES = ["todo", "in_progress", "review", "blocked", "done", "cancelled"];
 const PRIORITIES = ["low", "medium", "high", "urgent"];
+const PROJECT_STATUSES = [
+  "planning",
+  "active",
+  "on_hold",
+  "completed",
+  "archived",
+];
 
 export default function TasksPage() {
   const { can } = useAuth();
@@ -121,6 +130,15 @@ export default function TasksPage() {
   const [priority, setPriority] = useState("medium");
   const [projectId, setProjectId] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // --- projects CRUD (create / edit / delete) ---
+  const [showProjForm, setShowProjForm] = useState(false);
+  const [projName, setProjName] = useState("");
+  const [projPriority, setProjPriority] = useState("medium");
+  const [projBusy, setProjBusy] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editStatus, setEditStatus] = useState("planning");
 
   const load = useCallback(async () => {
     try {
@@ -182,6 +200,50 @@ export default function TasksPage() {
       setTasks((ts) => ts.filter((t) => t.id !== id));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Delete failed");
+    }
+  }
+
+  async function createProject(e: React.FormEvent) {
+    e.preventDefault();
+    if (!projName.trim()) return;
+    setProjBusy(true);
+    try {
+      await api("/work/projects", {
+        method: "POST",
+        json: { name: projName.trim(), priority: projPriority },
+      });
+      setProjName("");
+      setProjPriority("medium");
+      setShowProjForm(false);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Project create failed");
+    } finally {
+      setProjBusy(false);
+    }
+  }
+
+  async function saveProject() {
+    if (!editingId || !editName.trim()) return;
+    try {
+      await api(`/work/projects/${editingId}`, {
+        method: "PATCH",
+        json: { name: editName.trim(), status: editStatus },
+      });
+      setEditingId(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Project update failed");
+    }
+  }
+
+  async function removeProject(id: string) {
+    if (!confirm("Delete this project? Tasks are kept, just unassigned.")) return;
+    try {
+      await api(`/work/projects/${id}`, { method: "DELETE" });
+      setProjects((ps) => ps.filter((p) => p.id !== id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Project delete failed");
     }
   }
 
@@ -342,6 +404,179 @@ export default function TasksPage() {
           </div>
         </form>
       </Modal>
+
+      {/* ---------------- Projects: create / edit / delete ---------------- */}
+      <div className="mt-8">
+        <SectionTitle
+          title="Projects"
+          subtitle={`${projects.length} project${projects.length === 1 ? "" : "s"} — tasks ko projects mein group karein`}
+          action={
+            can("project.manage") ? (
+              <Button onClick={() => setShowProjForm((v) => !v)}>
+                {showProjForm ? "Close" : "+ New project"}
+              </Button>
+            ) : undefined
+          }
+        />
+
+        {showProjForm && can("project.manage") && (
+          <Card className="mb-4">
+            <form onSubmit={createProject} className="flex flex-wrap items-end gap-3">
+              <Input
+                label="Name"
+                required
+                className="min-w-56"
+                value={projName}
+                onChange={(e) => setProjName(e.target.value)}
+                placeholder="Website relaunch"
+              />
+              <Select
+                label="Priority"
+                className="w-36"
+                value={projPriority}
+                onChange={(e) => setProjPriority(e.target.value)}
+              >
+                {PRIORITIES.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </Select>
+              <Button type="submit" disabled={projBusy}>
+                {projBusy ? "Creating…" : "Create project"}
+              </Button>
+            </form>
+          </Card>
+        )}
+
+        {projects.length === 0 ? (
+          <EmptyState
+            title="No projects yet"
+            hint="Projects related tasks ek jagah group karte hain — upar se pehla project banayein."
+          />
+        ) : (
+          <Card className="!p-0 overflow-x-auto">
+            <table className="jx-table">
+              <thead>
+                <tr>
+                  <th>Project</th>
+                  <th>Status</th>
+                  <th>Priority</th>
+                  <th>Tasks</th>
+                  <th aria-label="Actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {projects.map((p) =>
+                  editingId === p.id ? (
+                    <tr key={p.id}>
+                      <td>
+                        <Input
+                          aria-label={`Name for ${p.name}`}
+                          value={editName}
+                          onChange={(e) => setEditName(e.target.value)}
+                        />
+                      </td>
+                      <td>
+                        <select
+                          className="jx-input !w-auto !py-1 !text-xs"
+                          aria-label={`Status for ${p.name}`}
+                          value={editStatus}
+                          onChange={(e) => setEditStatus(e.target.value)}
+                        >
+                          {PROJECT_STATUSES.map((s) => (
+                            <option key={s} value={s}>
+                              {s.replace("_", " ")}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="text-sm text-jx-muted">{p.priority}</td>
+                      <td className="text-sm text-jx-muted">
+                        {tasks.filter((t) => t.project_id === p.id).length}
+                      </td>
+                      <td className="whitespace-nowrap text-right">
+                        <button
+                          onClick={() => void saveProject()}
+                          className="mr-3 text-xs text-zinc-200 hover:text-white"
+                        >
+                          Save
+                        </button>
+                        <button
+                          onClick={() => setEditingId(null)}
+                          className="text-xs text-zinc-400 hover:text-zinc-300"
+                        >
+                          Cancel
+                        </button>
+                      </td>
+                    </tr>
+                  ) : (
+                    <tr key={p.id}>
+                      <td>
+                        <div className="font-medium text-white">{p.name}</div>
+                        {p.description ? (
+                          <div className="mt-0.5 line-clamp-1 text-xs text-jx-muted">
+                            {p.description}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <Badge
+                          status={
+                            p.status === "active"
+                              ? "active"
+                              : p.status === "archived" || p.status === "completed"
+                                ? "disabled"
+                                : "pending"
+                          }
+                          label={p.status.replace("_", " ")}
+                        />
+                      </td>
+                      <td>
+                        <Badge
+                          status={
+                            p.priority === "urgent" || p.priority === "high"
+                              ? "pending"
+                              : "active"
+                          }
+                          label={p.priority}
+                        />
+                      </td>
+                      <td className="text-sm text-jx-muted">
+                        {tasks.filter((t) => t.project_id === p.id).length}
+                      </td>
+                      <td className="whitespace-nowrap text-right">
+                        {can("project.manage") && (
+                          <>
+                            <button
+                              onClick={() => {
+                                setEditingId(p.id);
+                                setEditName(p.name);
+                                setEditStatus(p.status);
+                              }}
+                              className="mr-3 text-xs text-zinc-400 hover:text-zinc-200"
+                              aria-label={`Edit ${p.name}`}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              onClick={() => void removeProject(p.id)}
+                              className="text-xs text-zinc-400 hover:text-red-300"
+                              aria-label={`Delete ${p.name}`}
+                            >
+                              Delete
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  ),
+                )}
+              </tbody>
+            </table>
+          </Card>
+        )}
+      </div>
 
       <GraphsPanel canAi={can("ai.chat")} />
     </div>

@@ -187,7 +187,7 @@ async def youtube_callback(
     error: str | None = None,
 ) -> RedirectResponse:
     """Google redirects here; verify state, store tokens, send the user back."""
-    frontend = "http://localhost:3000/dashboard/video"
+    frontend = "http://localhost:3000/dashboard/youtube"
     if error or not code or not state:
         return RedirectResponse(f"{frontend}?yt=error&reason={error or 'no_code'}")
     # state is "<org_id>.<random>" — org half locates the connection,
